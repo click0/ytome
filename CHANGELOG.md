@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.99.1] - 2026-11-29
+
 ### Security
 - youtube-transcript-plus 2.0.5: дуже довгий ID чи URL відео міг на секунди блокувати event loop
   (GHSA-4p97-cxxv-r4m6). У ytome це недосяжно — ID і так перевіряється (11 символів), — але
@@ -218,7 +220,8 @@
 
 - Перший публічний реліз
 
-[Unreleased]: https://github.com/click0/ytome/compare/v0.99...HEAD
+[Unreleased]: https://github.com/click0/ytome/compare/v0.99.1...HEAD
+[0.99.1]: https://github.com/click0/ytome/compare/v0.99...v0.99.1
 [0.99.0]: https://github.com/click0/ytome/compare/v0.98...v0.99
 [0.98.0]: https://github.com/click0/ytome/compare/v0.97...v0.98
 [0.97.0]: https://github.com/click0/ytome/compare/v0.95...v0.97
