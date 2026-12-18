@@ -1,0 +1,53 @@
+name: Auto release
+
+# Реліз після мерджу в main: якщо для версії з package.json ще немає тегу
+# (vX.Y для X.Y.0, інакше vX.Y.Z), викликається release.yml — та сама збірка,
+# гейти й перевірка архівів, що й для тегу. Тег створюється разом із
+# публікацією релізу, тож при збої збірки тег не з'являється і наступний
+# пуш у main спробує знову. Тег від GITHUB_TOKEN release.yml удруге не запускає.
+#
+# Випустити реліз = змерджити PR, що підняв версію й переніс записи CHANGELOG
+# з «## [Unreleased]» у «## [X.Y.Z] - дата». Вручну: Actions → Auto release → Run.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Is this version released?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      exists: ${{ steps.tag.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Release tag for package.json version
+        id: tag
+        run: node scripts/release-tag.mjs --github-output
+
+  release:
+    name: Release
+    needs: check
+    if: needs.check.outputs.exists == 'false'
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.check.outputs.tag }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write

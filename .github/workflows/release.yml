@@ -1,13 +1,16 @@
 name: Release
 
 # Як випустити реліз:
-#   1. Підняти версію (package.json, package-lock.json, README/docs) і перенести
-#      записи з «## [Unreleased]» у «## [X.Y.Z] - дата» в CHANGELOG.md; змерджити.
-#   2. Releases → «Draft a new release» → тег vX.Y або vX.Y.Z (= версії) → Publish.
+#   Підняти версію (package.json, package-lock.json, README/docs) і перенести
+#   записи з «## [Unreleased]» у «## [X.Y.Z] - дата» в CHANGELOG.md; змерджити.
+#   Далі все автоматично: auto-release.yml бачить, що тегу для версії ще немає,
+#   і викликає цей workflow (workflow_call) — реліз публікується разом із тегом.
+# Інші шляхи, з тим самим результатом:
+#   * Releases → «Draft a new release» → тег vX.Y або vX.Y.Z (= версії) → Publish;
+#   * `git push` тегу (тоді реліз створює пайплайн).
 # Пайплайн зібере архіви, перевірить, що вони ставляться й працюють, додасть
 # SHA256SUMS і атестацію походження. Опис — з CHANGELOG.md, якщо у формі його
 # лишили порожнім або згенерованим GitHub; написаний вручну текст лишається.
-# Те саме при `git push` тегу (тоді реліз створює пайплайн).
 # Dry-run: Actions → Release → Run workflow — повна збірка без публікації.
 
 on:
@@ -19,12 +22,19 @@ on:
         description: 'Reason for the dry-run build'
         required: false
         default: 'pipeline test'
+  # З auto-release.yml після мерджу в main: тегу ще немає, його створить публікація
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to create (vX.Y or vX.Y.Z, matching package.json)'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -35,9 +45,14 @@ jobs:
     name: Build & verify release archives
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Тег релізу: з auto-release.yml (workflow_call) або запушений тег;
+    # порожній — dry-run (workflow_dispatch), без публікації
+    env:
+      RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,15 +70,16 @@ jobs:
         run: |
           set -e
           VERSION=$(node -p "require('./package.json').version")
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            node scripts/check-version.mjs --tag "$GITHUB_REF_NAME"
+          if [ -n "$RELEASE_TAG" ]; then
+            node scripts/check-version.mjs --tag "$RELEASE_TAG"
           else
             node scripts/check-version.mjs
           fi
           case "$VERSION" in *-*) PRE=true ;; *) PRE=false ;; esac
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
-          echo "Version: $VERSION (prerelease=$PRE)"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION (prerelease=$PRE, tag=${RELEASE_TAG:-<dry-run>})"
 
       - name: Type check
         run: npx tsc --noEmit
@@ -80,13 +96,12 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -e
-          TAG="$GITHUB_REF_NAME"
+          TAG="${RELEASE_TAG:-HEAD}"
           PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "$TAG" HEAD 2>/dev/null || true)
-          [ "$GITHUB_REF_TYPE" = "tag" ] || TAG=HEAD
           echo "Previous release tag: ${PREV:-<none>}"
           if ! node scripts/release-notes.mjs --version "$VERSION" ${PREV:+--since "$PREV"} \
                --tag "$TAG" --repo "$GITHUB_REPOSITORY" --output release-notes.md; then
-            if [ "$GITHUB_REF_TYPE" = "tag" ]; then exit 1; fi
+            if [ -n "$RELEASE_TAG" ]; then exit 1; fi
             echo "::warning::No CHANGELOG section for $VERSION — fine for a dry-run, not for a release"
             echo "_No CHANGELOG section for $VERSION yet._" > release-notes.md
           fi
@@ -126,7 +141,7 @@ jobs:
   # -------------------------------------------------------------------
   publish:
     name: Publish GitHub Release
-    if: github.ref_type == 'tag'
+    if: needs.build.outputs.tag != ''
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -153,15 +168,16 @@ jobs:
           subject-path: release/ytome-*
 
       # Реліз із веб-форми доповнюється: файли додаються, опис замінюється лише
-      # порожній або згенерований, назва — лише порожня. Новий реліз (git push тегу)
-      # збирається чернеткою і публікується, тільки коли має всі файли.
+      # порожній або згенерований, назва — лише порожня. Новий реліз (git push тегу
+      # або auto-release.yml) збирається чернеткою і публікується, тільки коли має
+      # всі файли; тегу, якого ще немає, GitHub створює при публікації на $GITHUB_SHA.
       - name: Create or complete GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -e
-          TAG="$GITHUB_REF_NAME"
           TITLE="ytome $TAG"
           FLAGS=""
           [ "$PRERELEASE" = "true" ] && FLAGS="--prerelease"
