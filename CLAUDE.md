@@ -77,6 +77,7 @@ The stdio entry point (`src/mcp/index.ts`) is covered by `npm run smoke`, not co
 
 - `.github/workflows/ci.yml` — type check + version check → tests (Node 20/22/24, Windows, macOS; coverage on Linux/Node 22) → build, package, smoke test of the release archive
 - `.github/workflows/freebsd.yml` — FreeBSD 14/15 VM (better-sqlite3 built from source): main, PRs, weekly
-- `.github/workflows/release.yml` — on `v*` tag (or web-UI release): gates, `ytome-X.Y.Z.{tar.gz,zip}`, SHA256SUMS, provenance attestation, notes from `CHANGELOG.md` (hand-written descriptions are kept). Manual run = dry-run
-- `scripts/` — `check-version.mjs`, `release-notes.mjs`, `package.sh`, `smoke.mjs` (shared by CI and release)
-- Releasing: bump version, move `## [Unreleased]` → `## [X.Y.Z] - date` in CHANGELOG.md, merge, then create the release in the GitHub UI
+- `.github/workflows/release.yml` — on `v*` tag, web-UI release or `workflow_call` from auto-release: gates, `ytome-X.Y.Z.{tar.gz,zip}`, SHA256SUMS, provenance attestation, notes from `CHANGELOG.md` (hand-written descriptions are kept). Manual run = dry-run
+- `.github/workflows/auto-release.yml` — on every push to main: if `scripts/release-tag.mjs` finds no tag for the package.json version (`vX.Y` for X.Y.0, else `vX.Y.Z`), calls release.yml with that tag; the tag is created when the release is published
+- `scripts/` — `check-version.mjs`, `release-notes.mjs`, `release-tag.mjs`, `package.sh`, `smoke.mjs` (shared by CI and release)
+- Releasing: bump version, move `## [Unreleased]` → `## [X.Y.Z] - date` in CHANGELOG.md, merge — auto-release publishes it (tag + GitHub Release). A version bump on main is a release: don't merge one that is not ready

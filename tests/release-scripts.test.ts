@@ -6,6 +6,8 @@ import { describe, it, expect } from 'vitest';
 import { normalizeVersion, findDocVersions, checkVersions } from '../scripts/check-version.mjs';
 // @ts-expect-error — .mjs без декларацій типів
 import { extractSection, isReplaceable, render, MARKER } from '../scripts/release-notes.mjs';
+// @ts-expect-error — .mjs без декларацій типів
+import { releaseTag, tagCandidates, findReleaseTag, parseLsRemote } from '../scripts/release-tag.mjs';
 
 describe('normalizeVersion', () => {
   it('pads short tags to semver', () => {
@@ -102,5 +104,32 @@ describe('render', () => {
     const out = render({ section: '- a', since: 'v0.85', tag: 'v0.90', repo: 'click0/ytome' });
     expect(out.startsWith(MARKER)).toBe(true);
     expect(out).toContain('https://github.com/click0/ytome/compare/v0.85...v0.90');
+  });
+});
+
+describe('release tag (auto-release after merge to main)', () => {
+  it('uses vX.Y for X.Y.0 and the full version otherwise', () => {
+    expect(releaseTag('0.99.0')).toBe('v0.99');
+    expect(releaseTag('0.99.1')).toBe('v0.99.1');
+    expect(releaseTag('1.0.0')).toBe('v1.0');
+    expect(releaseTag('1.0.0-rc.1')).toBe('v1.0.0-rc.1');
+    expect(() => releaseTag('1.0')).toThrow(/semver/);
+  });
+
+  it('treats vX.Y and vX.Y.0 as the same release', () => {
+    expect(tagCandidates('0.99.0')).toEqual(['v0.99', 'v0.99.0']);
+    expect(tagCandidates('0.99.1')).toEqual(['v0.99.1']);
+    expect(findReleaseTag('0.99.0', ['v0.98', 'v0.99.0'])).toBe('v0.99.0');
+    expect(findReleaseTag('0.99.0', ['v0.99'])).toBe('v0.99');
+  });
+
+  it('a released X.Y.0 does not count as a release of X.Y.1', () => {
+    expect(findReleaseTag('0.99.1', ['v0.99', 'v0.98'])).toBeNull();
+    expect(findReleaseTag('0.9.0', ['v0.90'])).toBeNull();
+  });
+
+  it('parses git ls-remote output', () => {
+    const out = 'aaa\trefs/tags/v0.98\nbbb\trefs/tags/v0.99\n\nccc\trefs/heads/main\n';
+    expect(parseLsRemote(out)).toEqual(['v0.98', 'v0.99']);
   });
 });
