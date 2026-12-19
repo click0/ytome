@@ -24,9 +24,11 @@ updates:
       npm-minor:
         update-types: ["minor", "patch"]
     ignore:
-      # better-sqlite3 13: немає готових бінарників для Windows + Node 22,
-      # а без Visual Studio (C++) node-gyp не збирає модуль — `npm ci` падає
-      # на Windows у CI і в користувачів (PR #20). Прибрати, коли з'являться.
+      # better-sqlite3 13: вимагає Node.js >= 22 (у нас engines >= 20), а з 13.1
+      # бінарники лежать у самому пакеті лише для linux/darwin/win32 і install-
+      # скрипта немає — на FreeBSD `npm ci` проходить, але модуль не завантажується
+      # без ручного `node-gyp rebuild`. (13.0 падав на Windows без Visual Studio, PR #20.)
+      # Прибрати разом з переходом на Node 22+ і збиранням модуля на FreeBSD.
       - dependency-name: better-sqlite3
         versions: ["13.x"]
     commit-message:
