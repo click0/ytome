@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+## [0.99.2] - 2026-12-19
+
+### Security
+- Транзитивні залежності, через які `npm audit` бачив дві вразливості:
+  - cross-spawn 7.1.2 (через @modelcontextprotocol/sdk): на Windows ін'єкція команд і
+    аргументів при запуску `.bat`/`.cmd` (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh,
+    GHSA-w3gc-668g-rf8f, critical). Його використовує лише stdio-клієнт MCP SDK, а ytome —
+    сервер, тож у ytome це недосяжно;
+  - semver 7.8.6 (через prebuild-install під час встановлення better-sqlite3): ReDoS у
+    розборі діапазонів версій (GHSA-rfgr-cjwv-66j6, moderate).
+
+  Тепер `npm audit` чистий
+
+### Changed
+- Залежності: @anthropic-ai/sdk 1.23, @modelcontextprotocol/sdk 1.32.3, axios 1.22,
+  express-rate-limit 8.7.6, googleapis 191; для розробки — TypeScript 7.1, @types/node 26.6.12,
+  @types/better-sqlite3 9.6 (вміст той самий, що в 7.6.13), vite 8.4.4 з rolldown 1.5.1
+  (його бінарник для FreeBSD, як і 1.3.4, не потребує `libutil.so.10`)
+- better-sqlite3 лишається 12.x: 13 вимагає Node.js ≥ 22, а з 13.1 не має install-скрипта —
+  на FreeBSD, де готового бінарника немає, модуль не збирається сам
+
 ## [0.99.1] - 2026-12-18
 
 ### Security
@@ -223,7 +244,8 @@
 
 - Перший публічний реліз
 
-[Unreleased]: https://github.com/click0/ytome/compare/v0.99.1...HEAD
+[Unreleased]: https://github.com/click0/ytome/compare/v0.99.2...HEAD
+[0.99.2]: https://github.com/click0/ytome/compare/v0.99.1...v0.99.2
 [0.99.1]: https://github.com/click0/ytome/compare/v0.99...v0.99.1
 [0.99.0]: https://github.com/click0/ytome/compare/v0.98...v0.99
 [0.98.0]: https://github.com/click0/ytome/compare/v0.97...v0.98
