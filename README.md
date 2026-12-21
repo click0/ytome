@@ -227,14 +227,14 @@ Route AI requests through any OpenAI-compatible router via `AI_PROXY_URL` in `.e
 ### Subscriptions
 | Tool | Description |
 |------|-------------|
-| `subscribe` | Add a channel by `@handle` or channel ID. Params: `visibility`, `note` |
+| `subscribe` | Add a channel by `@handle` or channel ID. Params: `visibility`, `notes` |
 | `list_subscriptions` | List subscriptions. Filter: `all` / `private` / `public` |
-| `unsubscribe` | Remove a channel |
+| `unsubscribe` | Remove a channel from subscriptions; its videos, transcripts and files stay in the archive |
 
 ### Feed
 | Tool | Description |
 |------|-------------|
-| `get_feed` | New videos/Shorts. Params: `since` ("1d","1w","1m"), `type` (video/short/all) |
+| `get_feed` | New videos/Shorts. Params: `since` ("12h","1d","1w","1m","1y" or an ISO date), `type` (video/short/all) |
 | `mark_seen` | Mark a video as watched |
 | `sync` | Force-check for new videos |
 

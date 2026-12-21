@@ -13,6 +13,7 @@ import { ensureSchema } from '../db/schema';
 import { withLease } from '../db/lease';
 import { processSummaryQueue } from '../summary/index';
 import { createLogger } from '../logger';
+import { envInt } from '../env';
 
 dotenv.config({ quiet: true });
 
@@ -55,11 +56,22 @@ async function detectNewVideos(
       return { videos: await getVideosByIds(newIds, channel.youtube_id, apiKey), via: 'rss' };
     }
   }
-  const { videos } = await getChannelVideos(channel.youtube_id, {
-    publishedAfter: since,
-    maxResults: 50,
-    apiKey,
-  });
+  // Перша синхронізація — до INITIAL_FETCH_LIMIT відео; кожні 50 — ще один search.list (100 од.)
+  const limit = channel.last_checked_at ? 50 : envInt('INITIAL_FETCH_LIMIT', 50, { max: 500 });
+  const videos: VideoInfo[] = [];
+  let pageToken: string | undefined;
+  // Рахуємо запитані, а не отримані: через одне приховане відео не платимо за ще одну сторінку
+  for (let left = limit; left > 0; left -= 50) {
+    const page = await getChannelVideos(channel.youtube_id, {
+      publishedAfter: since,
+      maxResults: Math.min(50, left),
+      apiKey,
+      ...(pageToken ? { pageToken } : {}),
+    });
+    videos.push(...page.videos);
+    pageToken = page.nextPageToken;
+    if (!pageToken || !canAfford('search.list')) break;
+  }
   return { videos, via: 'search' };
 }
 
@@ -146,7 +158,7 @@ async function checkAllChannelsLocked(): Promise<void> {
   log.info({ totalChannels: channels.length, quotaRemaining: quota.remaining }, 'starting scheduled check');
 
   let totalNew = 0;
-  for (const channel of channels) {
+  for (const [i, channel] of channels.entries()) {
     if (!canAfford(usesRss(channel) ? 'videos.list' : 'search.list')) {
       log.warn({ newVideosSoFar: totalNew }, 'quota exhausted mid-run — stopping');
       break;
@@ -155,7 +167,7 @@ async function checkAllChannelsLocked(): Promise<void> {
     totalNew += count;
 
     // Пауза между каналами, чтобы не исчерпать квоту YouTube API
-    await sleep(1000);
+    if (i < channels.length - 1) await sleep(1000);
   }
 
   log.info({ totalNew }, 'scheduled check complete');

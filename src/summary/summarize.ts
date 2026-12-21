@@ -7,7 +7,12 @@
  * Транскрипт подається з мітками [mm:ss], тож розділи мають справжній час.
  */
 import { ask, type TaskComplexity } from '../ai/balancer';
+import { parseJsonReply } from '../ai/json';
 import { formatTimestamp } from '../export/transcript';
+import { envInt } from '../env';
+import { safeCut, truncateText } from '../text';
+
+export { parseJsonReply };
 
 /** Змінився промпт → старі підсумки вважаються застарілими */
 export const PROMPT_VERSION = 1;
@@ -75,11 +80,11 @@ export function chunkTranscript(
     let rest = t.text.trim();
     while (rest.length > maxChars) {
       // ріжемо по межі речення або слова, щоб не рвати слова
-      let cut = rest.lastIndexOf('. ', maxChars);
+      let cut = rest.lastIndexOf('. ', maxChars - 1) + 1;
       if (cut < maxChars / 2) cut = rest.lastIndexOf(' ', maxChars);
-      if (cut <= 0) cut = maxChars;
-      chunks.push({ start: null, text: rest.slice(0, cut + 1).trim() });
-      rest = rest.slice(cut + 1).trim();
+      if (cut <= 0) cut = safeCut(rest, maxChars);
+      chunks.push({ start: null, text: rest.slice(0, cut).trim() });
+      rest = rest.slice(cut).trim();
     }
     if (rest) chunks.push({ start: null, text: rest });
     return chunks;
@@ -105,7 +110,7 @@ export function chunkTranscript(
     let rest = line.text;
     while (rest.length > room) {
       let cut = rest.lastIndexOf(' ', room);
-      if (cut < room / 2) cut = room;
+      if (cut < room / 2) cut = safeCut(rest, room);
       parts.push({ start: line.start, text: rest.slice(0, cut).trim() });
       rest = rest.slice(cut).trim();
     }
@@ -132,40 +137,11 @@ export function chunkTranscript(
 // Розбір відповіді моделі
 // =============================================
 
-/** JSON з відповіді: прибирає ```json, бере перший {...} */
-export function parseJsonReply(text: string): any {
-  const clean = text.replace(/```(?:json)?/gi, '').trim();
-  // Перший збалансований об'єкт {...} з урахуванням рядків: текст після нього
-  // (навіть із "}") не ламає розбір
-  for (let start = clean.indexOf('{'); start >= 0; start = clean.indexOf('{', start + 1)) {
-    let depth = 0;
-    let inString = false;
-    for (let i = start; i < clean.length; i++) {
-      const ch = clean[i];
-      if (inString) {
-        if (ch === '\\') i++;
-        else if (ch === '"') inString = false;
-        continue;
-      }
-      if (ch === '"') inString = true;
-      else if (ch === '{') depth++;
-      else if (ch === '}' && --depth === 0) {
-        try {
-          return JSON.parse(clean.slice(start, i + 1));
-        } catch {
-          break;   // не JSON — пробуємо з наступної "{"
-        }
-      }
-    }
-  }
-  throw new Error('AI reply contains no JSON object');
-}
-
-/** "1:02:03" / "02:03" / 123 → секунди */
+/** "1:02:03" / "02:03" / "125:30" / 123 → секунди */
 export function parseTimecode(v: unknown): number | null {
   if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return Math.floor(v);
   if (typeof v !== 'string') return null;
-  const m = v.trim().replace(/^\[|\]$/g, '').match(/^(?:(\d+):)?(\d{1,2}):(\d{2})$/);
+  const m = v.trim().replace(/^\[|\]$/g, '').match(/^(?:(\d+):(?=\d{1,2}:))?(\d+):(\d{2})$/);
   if (!m) return null;
   return (parseInt(m[1] || '0') * 3600) + parseInt(m[2]) * 60 + parseInt(m[3]);
 }
@@ -204,7 +180,7 @@ function context(input: SummaryInput): string {
   return [
     input.title ? `Title: ${input.title}` : '',
     input.channel ? `Channel: ${input.channel}` : '',
-    input.description ? `Description: ${input.description.slice(0, 500)}` : '',
+    input.description ? `Description: ${truncateText(input.description, 500)}` : '',
   ].filter(Boolean).join('\n');
 }
 
@@ -252,7 +228,8 @@ async function askSummaryJSON(req: {
 export async function summarizeTranscript(input: SummaryInput, opts: SummaryOptions = {}): Promise<VideoSummary> {
   const lang = summaryLanguage(opts.language);
   const complexity = opts.complexity || (process.env.SUMMARY_COMPLEXITY as TaskComplexity) || 'medium';
-  const chunkChars = opts.chunkChars || parseInt(process.env.SUMMARY_CHUNK_CHARS || '6000');
+  // Менші шматки — це сотні платних запитів на одне відео
+  const chunkChars = opts.chunkChars || envInt('SUMMARY_CHUNK_CHARS', 6000, { min: 1000 });
   const timed = input.segments.length > 0;
   const chunks = chunkTranscript(input, chunkChars);
   if (chunks.length === 0) throw new Error('Transcript is empty');

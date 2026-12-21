@@ -135,6 +135,49 @@ describe('subscriptions and feed', () => {
     expect((await call('subscribe', { channel: '@ghost' })).error).toMatch(/Channel not found: @ghost/);
   });
 
+  it('subscribing again keeps visibility and notes unless they are given, and reports the real ones', async () => {
+    const again = (extra = {}) => {
+      m.getChannelInfo.mockResolvedValueOnce({ youtube_id: 'UCnew', name: 'New', handle: '@new' });
+      return call('subscribe', { channel: '@new', ...extra });
+    };
+    expect((await again()).data.visibility).toBe('public');
+    expect(init.getDb().prepare("SELECT visibility, notes FROM channels WHERE youtube_id = 'UCnew'").get()).toEqual({ visibility: 'public', notes: 'n' });
+    expect((await again({ visibility: 'private' })).data.visibility).toBe('private');
+    expect((await again({ visibility: 'public' })).data.visibility).toBe('public');
+  });
+
+  it('unsubscribe: out of the list, feed and checks, but the archive stays; subscribe brings it back', async () => {
+    const db = init.getDb();
+    const id = seedChannel(db, { youtube_id: 'UCgone', name: 'Gone', handle: '@GoneChannel' });
+    seedVideo(db, id, { youtube_id: 'vidGone0001', title: 'Kept', published_at: ago(1) });
+    const listed = async () => (await call('list_subscriptions')).data.channels.some((c: any) => c.id === 'UCgone');
+    const inFeed = async () => (await call('get_feed')).data.videos.some((v: any) => v.id === 'vidGone0001');
+    expect([await listed(), await inFeed()]).toEqual([true, true]);
+
+    // регістр handle не важливий
+    expect((await call('unsubscribe', { channel: '@gonechannel' })).data).toMatchObject({ success: true, channel: 'Gone', videos_kept: 1 });
+    expect([await listed(), await inFeed()]).toEqual([false, false]);
+    expect((await call('cache_status', { video_id: 'vidGone0001' })).data.in_db).toBe(true);
+    expect((await call('unsubscribe', { channel: '@GoneChannel' })).error).toMatch(/Not subscribed/);
+    expect((await call('unsubscribe', { channel: '@nobody' })).error).toMatch(/Channel not found/);
+
+    m.getChannelInfo.mockResolvedValueOnce({ youtube_id: 'UCgone', name: 'Gone', handle: '@GoneChannel' });
+    db.prepare("UPDATE channels SET last_checked_at = '2026-01-01 00:00:00' WHERE id = ?").run(id);
+    await call('subscribe', { channel: '@GoneChannel' });
+    expect([await listed(), await inFeed()]).toEqual([true, true]);
+    // пропущене за час перерви не вміститься в RSS (15 відео) — синхронізація з початку
+    expect(db.prepare('SELECT last_checked_at FROM channels WHERE id = ?').get(id)).toEqual({ last_checked_at: null });
+    db.prepare("DELETE FROM videos WHERE youtube_id = 'vidGone0001'").run();
+    db.prepare("DELETE FROM channels WHERE youtube_id = 'UCgone'").run();
+  });
+
+  it('get_feed: any period, and a clear message for a wrong one', async () => {
+    const total = async (since: string) => (await call('get_feed', { since })).data.total;
+    expect([await total('36h'), await total('5d'), await total('1y')]).toEqual([0, 2, 3]);
+    expect((await call('get_feed', { since: 'last week' })).error).toMatch(/ISO date .* or a period/);
+    expect((await call('mark_seen', { video_id: 'nope0000000' })).error).toMatch(/not found in archive/);
+  });
+
   it('list_subscriptions filters by visibility', async () => {
     expect((await call('list_subscriptions', { visibility: 'all' })).data.total).toBe(3);
     const pub = await call('list_subscriptions', { visibility: 'public' });
@@ -279,6 +322,9 @@ describe('export / import', () => {
   it('import_opml: extension check, missing file, imports via the API', async () => {
     expect((await call('import_opml', { file_path: path.join(tmp, 'x.txt') })).error).toMatch(/Only \.opml/);
     expect((await call('import_opml', { file_path: path.join(tmp, 'none.opml') })).error).toMatch(/File not found/);
+    const dir = path.join(tmp, 'folder.opml');   // не файл: тека, FIFO, пристрій
+    fs.mkdirSync(dir);
+    expect((await call('import_opml', { file_path: dir })).error).toMatch(/Not a regular file/);
 
     const file = path.join(tmp, 'subs.opml');
     fs.writeFileSync(file, '<opml><body><outline text="Gamma" youtubeId="UCgamma" visibility="public"/>' +
@@ -287,7 +333,9 @@ describe('export / import', () => {
       if (id === 'UCbroken') throw new Error('api down');
       return { youtube_id: id, name: 'Gamma' };
     });
-    expect((await call('import_opml', { file_path: file })).data).toEqual({ success: true, found: 2, imported: 1 });
+    expect((await call('import_opml', { file_path: file })).data).toEqual({
+      success: false, found: 2, imported: 1, failed: 1, errors: [{ channel: 'Broken', error: 'api down' }],
+    });
   });
 });
 

@@ -13,7 +13,7 @@ export interface ParsedCookie {
   domain: string;
   path: string;
   secure: boolean;
-  expires: number;   // unix timestamp, 0 = session cookie
+  expires: number;   // unix timestamp; 0 або -1 = session cookie
   name: string;
   value: string;
 }
@@ -34,12 +34,13 @@ function readCookieFile(filePath: string): string {
 
 /** Розпарсити cookies.txt у список cookie */
 export function parseCookiesFile(filePath: string): ParsedCookie[] {
-  const content = readCookieFile(filePath);
+  const content = readCookieFile(filePath).replace(/^\uFEFF/, '');
   const cookies: ParsedCookie[] = [];
 
-  for (const line of content.split('\n')) {
+  for (const line of content.split(/\r\n|\r|\n/)) {
+    // Табуляцію в кінці не чіпаємо: "…\tNAME\t" — cookie з порожнім значенням.
     // "#HttpOnly_.youtube.com" — не коментар, а HttpOnly-cookie (SID-подібні сесійні)
-    const trimmed = line.trim().replace(/^#HttpOnly_/, '');
+    const trimmed = line.trimStart().replace(/^#HttpOnly_/, '');
     if (!trimmed || trimmed.startsWith('#')) continue;
 
     const parts = trimmed.split('\t');
@@ -51,16 +52,19 @@ export function parseCookiesFile(filePath: string): ParsedCookie[] {
       secure:  parts[3].toUpperCase() === 'TRUE',
       expires: parseInt(parts[4]) || 0,
       name:    parts[5],
-      value:   parts[6],
+      value:   parts[6].trimEnd(),
     });
   }
 
   return cookies;
 }
 
+/** Символи, які можна передати в HTTP-заголовку; один чужий зривав би весь запит */
+const HEADER_SAFE = /^[\x20-\x7E\x80-\xFF]*$/;
+
 /**
  * Зібрати Cookie-заголовок для домену (youtube.com за замовчуванням).
- * Прострочені cookie відкидаються.
+ * Прострочені й непридатні для заголовка cookie відкидаються.
  */
 export function buildCookieHeader(filePath: string, domain = 'youtube.com'): string {
   const now = Math.floor(Date.now() / 1000);
@@ -68,8 +72,8 @@ export function buildCookieHeader(filePath: string, domain = 'youtube.com'): str
     const domainMatch = c.domain === domain
       || c.domain === `.${domain}`
       || c.domain.endsWith(`.${domain}`);
-    const notExpired = c.expires === 0 || c.expires > now;
-    return domainMatch && notExpired;
+    const notExpired = c.expires <= 0 || c.expires > now;
+    return domainMatch && notExpired && HEADER_SAFE.test(c.name) && HEADER_SAFE.test(c.value);
   });
 
   return cookies.map(c => `${c.name}=${c.value}`).join('; ');

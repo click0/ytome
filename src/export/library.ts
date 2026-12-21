@@ -91,6 +91,10 @@ function tryClone(src: string, dst: string): boolean {
 export function linkFile(src: string, dst: string, mode: LinkMode = 'auto'): LinkMethod {
   if (fs.existsSync(dst)) return 'exists';
   try {
+    // existsSync іде за symlink-ом: битий (оригінал перемістили) — «не існує», але місце зайняте
+    if (fs.lstatSync(dst).isSymbolicLink()) fs.unlinkSync(dst);
+  } catch { /* dst вільний */ }
+  try {
     fs.linkSync(src, dst);
     return 'hardlink';
   } catch (e: any) {
@@ -176,7 +180,9 @@ function computeDayIndexes(channelDbId: number): Map<string, number> {
   const indexes = new Map<string, number>();
   const perDay = new Map<string, number>();
   for (const r of rows) {
-    const day = new Date(r.published_at).toISOString().slice(0, 10);
+    const at = new Date(r.published_at);
+    if (Number.isNaN(at.getTime())) continue;      // бита дата одного відео не зриває весь канал
+    const day = at.toISOString().slice(0, 10);
     const idx = (perDay.get(day) || 0) + 1;
     perDay.set(day, idx);
     indexes.set(r.youtube_id, idx);
@@ -324,6 +330,7 @@ export async function exportLibrary(opts: {
       if (!fs.existsSync(src)) { result.missing_source++; continue; }
 
       try {
+        if (Number.isNaN(seasonOf(v.published_at))) throw new Error(`invalid published_at "${v.published_at}"`);
         ensureDir(showDir);
         writeFileNoFollow(path.join(showDir, SHOW_MARKER), `${channel.youtube_id}\n`);
         const seasonDir = path.join(showDir, `Season ${seasonOf(v.published_at)}`);

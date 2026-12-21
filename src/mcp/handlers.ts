@@ -9,11 +9,15 @@ import { extractVideoId as parseVideoId } from '../youtube/ids';
 
 const log = createLogger('mcp');
 
+/** Експорт на тисячі каналів важить сотні кілобайт */
+const MAX_OPML_BYTES = 10 * 1024 * 1024;
+
 import {
-  getChannels, addChannel, getChannel, getNewVideos,
-  getUnseenVideos, markAsSeen, getTranscript, saveTranscript, saveTranscriptForVideo,
-  hasTranscript, createGroup, addChannelToGroup, getGroups, getKnownVideoIds,
+  getChannels, addChannel, getChannel, findChannel, unsubscribeChannel, getNewVideos,
+  markAsSeen, getTranscript, saveTranscriptForVideo,
+  hasTranscript, createGroup, getGroups, getKnownVideoIds,
 } from '../db/queries';
+import { parseIsoDate, parseSince } from '../db/time';
 import {
   addToWatchLater, getWatchLater, updateWatchLaterStatus,
   updateWatchLaterPriority, updateWatchLaterNote, getWatchLaterStats,
@@ -32,7 +36,7 @@ import { checkClaudeModels } from '../ai/claude';
 import { downloadVideo, downloadSubtitles, srtToText, checkYtDlp, searchVideos } from '../youtube/ytdlp';
 import { addFilterRule, removeFilterRule, setFilterEnabled, listFilterRules, clearFilterRules } from '../filters/index';
 import { getQuotaStatus, getQuotaHistory, getQuotaBreakdown, QUOTA_COSTS } from '../db/quota';
-import { addProfile, removeProfile, listProfiles, setDefaultProfile, assignChannelProfile, profileOptsForVideo } from '../profiles/manager';
+import { addProfile, getProfile, removeProfile, listProfiles, setDefaultProfile, assignChannelProfile, profileOptsForVideo } from '../profiles/manager';
 import { googleAuthAvailable } from '../google/auth';
 import { backupDatabase, exportTranscriptToDrive, listDriveFiles } from '../google/drive';
 import { exportSubscriptionsToSheet, exportWatchLaterToSheet, exportStatsToSheet, listSheetExports } from '../google/sheets';
@@ -61,8 +65,8 @@ export const TOOLS: Tool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        channel: { type: 'string', description: '@handle или channel ID (UCxxx)' },
-        visibility: { type: 'string', enum: ['private', 'public'], default: 'private' },
+        channel: { type: 'string', description: '@handle, channel ID (UCxxx) или ссылка на канал' },
+        visibility: { type: 'string', enum: ['private', 'public'], description: 'Новый канал без этого параметра — private; у существующего видимость не меняется' },
         notes: { type: 'string', description: 'Личные заметки о канале' },
       },
       required: ['channel'],
@@ -80,7 +84,8 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'unsubscribe',
-    description: 'Удалить канал из подписок',
+    description: 'Удалить канал из подписок: он больше не проверяется. Архив (видео, транскрипты, файлы) остаётся; ' +
+      'subscribe возвращает подписку',
     inputSchema: {
       type: 'object',
       properties: {
@@ -97,7 +102,7 @@ export const TOOLS: Tool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        since: { type: 'string', description: 'ISO дата или "1d", "1w", "1m"' },
+        since: { type: 'string', description: 'ISO дата или период: "12h", "3d", "1w", "1m", "1y"' },
         type: { type: 'string', enum: ['all', 'video', 'short'], default: 'all' },
         visibility: { type: 'string', enum: ['all', 'private', 'public'], default: 'all' },
         unseen_only: { type: 'boolean', default: false },
@@ -778,12 +783,16 @@ export const TOOLS: Tool[] = [
 // Хелперы
 // =============================================
 
-function parseSince(since?: string): string {
-  if (!since) return new Date(Date.now() - 7 * 86400000).toISOString();
-  if (since === '1d') return new Date(Date.now() - 86400000).toISOString();
-  if (since === '1w') return new Date(Date.now() - 7 * 86400000).toISOString();
-  if (since === '1m') return new Date(Date.now() - 30 * 86400000).toISOString();
-  return new Date(since).toISOString();
+/** Початок періоду; формат уже перевірила Zod-схема */
+function sinceOr(value: string | undefined, def: string): string {
+  return parseSince(value || def) ?? parseSince(def)!;
+}
+
+/** Дедлайн для SQLite: дата — як є, час — у UTC (без зони це місцевий час, а SQLite вважав би його UTC) */
+function normalizeRemindAt(value?: string): string | undefined {
+  const v = value?.trim();
+  if (!v) return undefined;
+  return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : parseIsoDate(v)?.toISOString();
 }
 
 /** ID відео з уже перевіреного Zod-схемою значення (ID або URL) */
@@ -810,11 +819,6 @@ function evalInputFromRow(v: any): VideoEvalInput {
     tags,
     contains_synthetic_media: !!v.contains_synthetic_media,
   };
-}
-
-/** Канал з архіву за ID або @handle */
-function findChannel(idOrHandle: string): any {
-  return getChannel(idOrHandle) || getChannels().find((c: any) => c.handle === idOrHandle);
 }
 
 function buildBar(percent: number): string {
@@ -864,8 +868,19 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
     case 'subscribe': {
       const info = await getChannelInfo(args.channel);
       if (!info) return err(`Channel not found: ${args.channel}`);
-      const id = addChannel(info, args.visibility || 'private', args.notes);
-      return ok({ success: true, channel: info.name, db_id: id, visibility: args.visibility || 'private' });
+      const id = addChannel(info, args.visibility, args.notes);
+      return ok({ success: true, channel: info.name, db_id: id, visibility: getChannel(info.youtube_id).visibility });
+    }
+
+    case 'unsubscribe': {
+      const channel = findChannel(args.channel);
+      if (!channel) return err(`Channel not found: ${args.channel}`);
+      const r = unsubscribeChannel(channel.id);
+      if (!r.was_subscribed) return err(`Not subscribed to ${channel.name}`);
+      return ok({
+        success: true, channel: channel.name, videos_kept: r.videos_kept,
+        note: 'Канал більше не перевіряється; його відео й транскрипти лишились в архіві',
+      });
     }
 
     case 'list_subscriptions': {
@@ -885,7 +900,7 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
     }
 
     case 'get_feed': {
-      const since = parseSince(args.since);
+      const since = sinceOr(args.since, '1w');
       const type = args.type === 'all' ? undefined : args.type;
       let videos = getNewVideos(since, type);
 
@@ -917,8 +932,9 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
     }
 
     case 'mark_seen': {
-      markAsSeen(args.video_id);
-      return ok({ success: true, video_id: args.video_id });
+      const videoId = extractVideoId(args.video_id);
+      if (!markAsSeen(videoId)) return err(`Video not found in archive: ${videoId}`);
+      return ok({ success: true, video_id: videoId });
     }
 
     case 'get_transcript': {
@@ -988,7 +1004,7 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
           video_id: videoId,
           ...result,
           ...(args.timestamps && !result.timestamps
-            ? { note: 'Таймкодів немає: субтитри отримано через yt-dlp без сегментів' } : {}),
+            ? { note: 'Таймкодів немає: цей транскрипт збережено без сегментів. force_refresh завантажить його заново' } : {}),
         });
       } catch (e) {
         return transcriptErr(e);
@@ -1091,7 +1107,7 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
         if (!channel) return err(`Channel not found: ${args.channel}`);
         channelYoutubeId = channel.youtube_id;
       }
-      const d = buildDigest({ since: parseSince(args.since || '1d'), channelYoutubeId });
+      const d = buildDigest({ since: sinceOr(args.since, '1d'), channelYoutubeId });
       return ok(d);
     }
 
@@ -1125,7 +1141,7 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
       const videoId = extractVideoId(args.video_id);
       const result = addToWatchLater(videoId, {
         priority: args.priority,
-        remindAt: args.remind_at,
+        remindAt: normalizeRemindAt(args.remind_at),
         note:     args.note,
         tags:     args.tags,
       });
@@ -1199,7 +1215,8 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
       const withReplies = args.with_replies !== false;
 
       // Проверяем кеш
-      if (!args.force_refresh && hasComments(videoId)) {
+      // (owner_only: у кеші може бути лише топ-5 без автора — це не «автор не коментував»)
+      if (!args.force_refresh && !ownerOnly && hasComments(videoId)) {
         const cached = getCachedComments(videoId, { limit, ownerOnly, withReplies });
         return ok({
           video_id: videoId,
@@ -1228,7 +1245,7 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
       // інакше кеш містив би тільки їх і подавав як «топ коментарі» наступним викликам
       const all = ownerOnly ? await fetchTopComments(videoId, 100, true) : null;
       const fetched = all
-        ? all.filter(c => c.is_channel_owner || c.replies?.some(r => r.is_channel_owner))
+        ? all.filter(c => c.is_channel_owner || c.replies?.some(r => r.is_channel_owner)).slice(0, limit)
         : await fetchTopComments(videoId, limit, withReplies);
       if (all?.length) {
         saveComments(videoId, all.flatMap(c => [c, ...(c.replies || [])]));
@@ -1281,20 +1298,32 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
 
     case 'import_opml': {
       const resolved = path.resolve(args.file_path);
-      if (!resolved.endsWith('.opml') && !resolved.endsWith('.xml')) {
+      if (!/\.(opml|xml)$/i.test(resolved)) {
         return err('Only .opml and .xml files are allowed');
       }
       if (!fs.existsSync(resolved)) return err(`File not found: ${resolved}`);
-      const content = fs.readFileSync(resolved, 'utf-8');
-      const channels = parseOPML(content);
+      // FIFO чи посилання на /dev/zero з назвою x.opml повісили б сервер
+      const st = fs.statSync(resolved);
+      if (!st.isFile() || st.size > MAX_OPML_BYTES) return err(`Not a regular file up to 10 MB: ${resolved}`);
+      const channels = parseOPML(fs.readFileSync(resolved, 'utf-8'));
       let imported = 0;
+      const failed: Array<{ channel: string; error: string }> = [];
       for (const ch of channels) {
         try {
           const info = await getChannelInfo(ch.youtube_id);
-          if (info) { addChannel(info, ch.visibility || args.default_visibility || 'private', ch.notes); imported++; }
-        } catch {}
+          if (!info) { failed.push({ channel: ch.name, error: 'channel not found' }); continue; }
+          // Канал уже в архіві — видимість міняємо, лише якщо вона є у файлі
+          const fallback = getChannel(info.youtube_id) ? undefined : args.default_visibility;
+          addChannel(info, ch.visibility ?? fallback, ch.notes);
+          imported++;
+        } catch (e) {
+          failed.push({ channel: ch.name, error: safeErrorMessage(e) });
+        }
       }
-      return ok({ success: true, found: channels.length, imported });
+      return ok({
+        success: failed.length === 0, found: channels.length, imported,
+        ...(failed.length ? { failed: failed.length, errors: failed.slice(0, 20) } : {}),
+      });
     }
 
     case 'cache_status': {
@@ -1492,9 +1521,7 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
 
     case 'sync': {
       if (args.channel) {
-        const channel = getChannel(args.channel) || getChannels().find(
-          (c: any) => c.handle === args.channel || c.youtube_id === args.channel
-        );
+        const channel = findChannel(args.channel);
         if (!channel) return err(`Channel not found: ${args.channel}`);
         const count = await checkChannel(channel);
         return ok({ success: true, channel: channel.name, new_videos: count });
@@ -1561,10 +1588,9 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
     }
 
     case 'profile_assign_channel': {
-      const channel = getChannel(args.channel) || getChannels().find(
-        (c: any) => c.handle === args.channel
-      );
+      const channel = findChannel(args.channel);
       if (!channel) return err(`Channel not found: ${args.channel}`);
+      if (args.profile_id !== null && !getProfile(args.profile_id)) return err(`Profile ${args.profile_id} not found`);
       assignChannelProfile(channel.youtube_id, args.profile_id);
       return ok({ success: true, channel: channel.name, profile_id: args.profile_id });
     }
@@ -1708,9 +1734,7 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
     case 'library_rebuild': {
       let channelYoutubeId: string | undefined;
       if (args.channel) {
-        const channel = getChannel(args.channel) || getChannels().find(
-          (c: any) => c.handle === args.channel
-        );
+        const channel = findChannel(args.channel);
         if (!channel) return err(`Channel not found: ${args.channel}`);
         channelYoutubeId = channel.youtube_id;
       }

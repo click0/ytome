@@ -20,6 +20,7 @@ import { summarizeTranscript, summaryLanguage, PROMPT_VERSION, type Chapter, typ
 import { createLogger } from '../logger';
 import { withLease } from '../db/lease';
 import { safeErrorMessage } from '../redact';
+import { envInt } from '../env';
 
 const log = createLogger('summary');
 
@@ -167,12 +168,12 @@ export function setChannelAutoSummary(channelYoutubeId: string, enabled: boolean
 /** Відео, що чекають на підсумок (нові спершу) */
 export function pendingSummaries(limit: number): Array<{ id: number; youtube_id: string }> {
   ensureSummarySchema();
-  const minDuration = parseInt(process.env.SUMMARY_MIN_DURATION_SEC || '180');
+  const minDuration = envInt('SUMMARY_MIN_DURATION_SEC', 180, { min: 0 });
   return getDb().prepare(`
     SELECT v.id, v.youtube_id FROM videos v
     JOIN channels c ON c.id = v.channel_id
     LEFT JOIN summaries s ON s.video_id = v.id
-    WHERE c.auto_summary = 1
+    WHERE c.auto_summary = 1 AND c.is_subscribed = 1
       AND v.type = 'video'
       AND (v.duration_sec IS NULL OR v.duration_sec >= ?)
       AND (s.id IS NULL OR (s.status = 'retry' AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= datetime('now'))))
@@ -207,7 +208,7 @@ export async function processSummaryQueue(opts: { limit?: number } = {}): Promis
 }
 
 async function processSummaryQueueLocked(opts: { limit?: number }): Promise<QueueResult> {
-  const dailyLimit = parseInt(process.env.SUMMARY_DAILY_LIMIT || '50');
+  const dailyLimit = envInt('SUMMARY_DAILY_LIMIT', 50, { min: 0 });
   const result: QueueResult = { processed: 0, summarized: 0, retry: 0, skipped: 0 };
 
   const budget = Math.max(0, dailyLimit - summarizedToday());
@@ -284,25 +285,30 @@ export function buildDigest(opts: { since: string; channelYoutubeId?: string }):
   ensureSummarySchema();
   const params: unknown[] = [opts.since];
   let where = 'v.published_at > ?';
-  if (opts.channelYoutubeId) { where += ' AND c.youtube_id = ?'; params.push(opts.channelYoutubeId); }
+  if (!opts.channelYoutubeId) where += ' AND c.is_subscribed = 1';
+  else { where += ' AND c.youtube_id = ?'; params.push(opts.channelYoutubeId); }
 
   const rows = getDb().prepare(`
-    SELECT v.youtube_id, v.title, v.published_at, v.duration_sec, c.name AS channel,
+    SELECT v.youtube_id, v.title, v.published_at, v.duration_sec, c.name AS channel, c.id AS channel_db_id,
            s.tldr, s.key_points, s.chapters, s.language, s.provider, s.prompt_version,
            s.created_at, s.updated_at
     FROM videos v JOIN channels c ON c.id = v.channel_id
     LEFT JOIN summaries s ON s.video_id = v.id AND s.status = 'ok'
     WHERE ${where}
-    ORDER BY c.name, v.published_at DESC
+    ORDER BY c.name, c.id, v.published_at DESC
   `).all(...params) as any[];
 
-  const byChannel = new Map<string, any[]>();
-  for (const r of rows) byChannel.set(r.channel, [...(byChannel.get(r.channel) || []), r]);
+  // За ID, а не за назвою: два канали можуть називатись однаково
+  const byChannel = new Map<number, any[]>();
+  for (const r of rows) {
+    const list = byChannel.get(r.channel_db_id);
+    if (list) list.push(r); else byChannel.set(r.channel_db_id, [r]);
+  }
 
   const date = new Date().toISOString().slice(0, 10);
   const lines = [`# Дайджест ${date}`, '', `Нові відео з ${opts.since.slice(0, 10)}: ${rows.length}`, ''];
-  for (const [channel, videos] of byChannel) {
-    lines.push(`## ${md(channel)}`, '');
+  for (const videos of byChannel.values()) {
+    lines.push(`## ${md(videos[0].channel)}`, '');
     for (const v of videos) {
       const minutes = v.duration_sec ? ` · ${Math.round(v.duration_sec / 60)} хв` : '';
       lines.push(`### [${md(v.title)}](https://youtube.com/watch?v=${v.youtube_id})`,

@@ -137,15 +137,19 @@ describe('downloadVideo', () => {
 
 describe('downloadSubtitles', () => {
   const srtDir = () => path.join(storage, 'transcripts', 'srt');
+  /** yt-dlp, що пише субтитри туди, куди вказує --output */
+  const writes = (files: Record<string, string>) => (args: string[]) => {
+    const dir = path.dirname(args[args.indexOf('--output') + 1]);
+    for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), body);
+    return {};
+  };
 
   it('returns the requested language file, with cookies passed through', async () => {
     const cookies = path.join(tmp, 'c.txt');
     fs.writeFileSync(cookies, 'x');
-    proc.handler = () => {
-      fs.writeFileSync(path.join(srtDir(), 'vid00000001.ru.srt'), '1\n00:00:00,000 --> 00:00:01,000\nПривет\n');
-      return {};
-    };
-    expect(await y.downloadSubtitles('vid00000001', 'ru', cookies)).toMatch(/Привет/);
+    proc.handler = writes({ 'vid00000001.ru.srt': '1\n00:00:00,000 --> 00:00:01,000\nПривет\n', 'vid00000001.en.srt': 'Hi' });
+    expect(await y.downloadSubtitles('vid00000001', 'ru', cookies)).toEqual({ language: 'ru', srt: expect.stringMatching(/Привет/) });
+    expect(fs.readdirSync(srtDir())).toEqual(['vid00000001.ru.srt']);   // тимчасову теку прибрано
     const args = downloadCall().args.join(' ');
     expect(args).toContain('--skip-download');
     expect(args).toContain('--write-subs --write-auto-subs --sub-langs ru,ru-.*,en');
@@ -155,14 +159,22 @@ describe('downloadSubtitles', () => {
 
   it('falls back to English, null when nothing was written or yt-dlp failed', async () => {
     fs.rmSync(srtDir(), { recursive: true, force: true });
-    proc.handler = () => { fs.writeFileSync(path.join(srtDir(), 'vid00000002.en.srt'), 'Hello'); return {}; };
-    expect(await y.downloadSubtitles('vid00000002', 'de')).toBe('Hello');
+    proc.handler = writes({ 'vid00000002.en.srt': 'Hello' });
+    expect(await y.downloadSubtitles('vid00000002', 'de')).toEqual({ language: 'en', srt: 'Hello' });
 
+    // файл попереднього разу не видаємо за щойно завантажений
     proc.handler = () => ({});
+    expect(await y.downloadSubtitles('vid00000002', 'en')).toBeNull();
     expect(await y.downloadSubtitles('vid00000003', 'de')).toBeNull();
 
     proc.handler = () => new Error('HTTP Error 429');
     expect(await y.downloadSubtitles('vid00000004')).toBeNull();
+  });
+
+  it('no language requested: the original language of the video, not always English', async () => {
+    proc.handler = writes({ 'vid00000005.uk-orig.srt': 'Привіт', 'vid00000005.en.srt': 'Hi' });
+    expect(await y.downloadSubtitles('vid00000005')).toEqual({ language: 'uk', srt: 'Привіт' });
+    expect(downloadCall().args.join(' ')).toContain('--sub-langs .*-orig,en,en-.*');
   });
 });
 
@@ -271,9 +283,11 @@ describe('safety of yt-dlp inputs', () => {
   });
 
   it('picks a regional subtitle variant (pt-BR) and never passes a non-ISO language', async () => {
-    const dir = path.join(storage, 'transcripts', 'srt');
-    proc.handler = () => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'vid0000000b.pt-BR.srt'), 'Olá'); return {}; };
-    expect(await y.downloadSubtitles('vid0000000b', 'pt')).toBe('Olá');
+    proc.handler = args => {
+      fs.writeFileSync(path.join(path.dirname(args[args.indexOf('--output') + 1]), 'vid0000000b.pt-BR.srt'), 'Olá');
+      return {};
+    };
+    expect(await y.downloadSubtitles('vid0000000b', 'pt')).toEqual({ language: 'pt-BR', srt: 'Olá' });
     proc.calls = [];
     proc.handler = () => ({});
     await y.downloadSubtitles('vid0000000c', '.*');
@@ -285,5 +299,22 @@ describe('srtToText', () => {
   it('drops counters, timecodes and tags, joins lines', () => {
     const srt = '1\n00:00:01,000 --> 00:00:02,000\n<i>Hello</i>\n\n2\n00:00:03,000 --> 00:00:04,000\nworld  again\n';
     expect(y.srtToText(srt)).toBe('Hello world again');
+  });
+
+  it('rolling YouTube auto-captions are not repeated', () => {
+    // так yt-dlp віддає автосубтитри: кожна репліка повторює попередній рядок
+    const srt = [
+      '1\n00:00:00,000 --> 00:00:02,000\n \nпривіт усім',
+      '2\n00:00:02,000 --> 00:00:02,010\nпривіт усім\n ',
+      '3\n00:00:02,010 --> 00:00:04,000\nпривіт усім\nсьогодні 2024',
+      '4\n00:00:04,000 --> 00:00:04,010\nсьогодні 2024\n ',
+      '5\n00:00:04,010 --> 00:00:06,000\nсьогодні 2024\nпочнемо',
+    ].join('\n\n');
+    expect(y.srtToText(srt)).toBe('привіт усім сьогодні 2024 почнемо');
+    expect(y.parseSrt(srt).map(c => c.start)).toEqual([0, 2.01, 4.01]);
+  });
+
+  it('a phrase really said twice with a pause is kept', () => {
+    expect(y.srtToText('1\n00:00:00,000 --> 00:00:01,000\nНі.\n\n2\n00:00:02,000 --> 00:00:03,000\nНі.\n')).toBe('Ні. Ні.');
   });
 });

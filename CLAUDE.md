@@ -23,6 +23,7 @@ npm test
 - **Scheduler**: `src/scheduler/` — cron-based channel checking; RSS detection (`src/youtube/rss.ts`) for already-synced channels, `search.list` only for first sync
 - **Transcripts**: `fetchTranscript` in `src/youtube/api.ts` throws `TranscriptUnavailableError` with a reason (`src/youtube/transcript-errors.ts`); fetch hooks must return Response-like objects (ok/status/text/json); `src/export/transcript.ts` writes `.txt`
 - **Whisper**: `src/youtube/whisper.ts` — audio via yt-dlp → ffmpeg 10-min chunks → Groq/OpenAI `verbose_json`; last step of `fetchTranscript` for `no_captions` only when `WHISPER_PROVIDER` allows it (default `off` = only the explicit `transcribe_audio` tool); never re-sends audio to a second provider
+- **Text helpers**: `src/text.ts` (entity decoding, XML escaping, truncation that keeps surrogate pairs), `src/env.ts` (`envInt()` for every numeric `.env` value — bare `parseInt` turns a typo into NaN, which switches limits off), `src/db/time.ts` (`parseSince`, `parseIsoDate`), `src/youtube/duration.ts`, `src/youtube/ids.ts` (`parseChannelRef`), `src/ai/json.ts` (`parseJsonReply`) — use these, don't write another regex
 - **yt-dlp**: `src/youtube/ytdlp.ts` — every call adds `jsRuntimeArgs(version)` (YouTube needs a JS runtime since 2025.11.12: our own Node unless deno is on PATH); `searchVideos` = flat `ytsearchN:` (no quota; date sort is not available)
 - **Doctor**: `src/doctor/index.ts` — `runDoctor({ network })` used by the `doctor` tool and `npm run doctor`; each check really runs the dependency and returns status + fix
 - **Secrets**: `src/redact.ts` — `redactCredentials` / `safeErrorMessage` strip `user:pass@` and `key=`/`access_token=` query params from text that reaches the chat, logs or the DB; use them for any error text that may contain a URL. yt-dlp gets the proxy via `HTTPS_PROXY` env (never `--proxy` in argv)
@@ -43,9 +44,12 @@ Timestamps from `CURRENT_TIMESTAMP` are UTC without a zone — parse with `parse
 
 `ensureSchema()` (`src/db/schema.ts`) runs init + all migrations at startup of both MCP servers and the scheduler (no-op when current).
 
-Migrations: `src/db/migrate-002.ts` through `migrate-007.ts`
+Migrations: `src/db/migrate-002.ts` through `migrate-008.ts`
 (005: profiles + music tables, 006: sheet_exports, 007: summaries + `channels.auto_summary` —
-applied lazily by `ensureSummarySchema()`).
+applied lazily by `ensureSummarySchema()`, 008: `channels.is_subscribed`).
+
+`unsubscribe` only clears `channels.is_subscribed` — the archive stays. Anything that means "my subscriptions"
+(list, feed, checks, summary queue, exports) must filter by it; look a channel up from user input with `findChannel()`.
 
 ## Key conventions
 
@@ -63,6 +67,7 @@ applied lazily by `ensureSummarySchema()`).
 npm test               # vitest run: the whole suite
 npm run test:watch
 npm run test:coverage  # + coverage report; thresholds in vitest.config.mts (CI fails below them)
+npm run test:fuzz      # property tests with a random seed and 20x more runs (-- 20000 for longer)
 npm run smoke          # build + smoke test of both MCP transports
 npm run doctor         # diagnostics after build (-- --network for API key / proxies / AI)
 ```
@@ -71,6 +76,8 @@ Tests in `tests/` run against the real modules: `tests/helpers/temp-db.ts` gives
 storage + SQLite schema (init + all migrations) — call `useTempStorage()` at the top level, then
 import `src/` modules dynamically (they read `STORAGE_PATH`/`DB_PATH` on import). Only the network
 is mocked (googleapis, axios, child_process, Anthropic SDK). Don't reimplement logic inside a test.
+`tests/fuzz.test.ts` (parsers of foreign data) and `tests/fuzz-tools.test.ts` (every MCP tool on schema-shaped
+arguments) use fast-check with a fixed seed in `npm test`. A new parser gets a property there; a new tool is covered automatically.
 The stdio entry point (`src/mcp/index.ts`) is covered by `npm run smoke`, not coverage; smoke also runs a real SSE session (initialize, tools/list, tools/call) against the HTTP server.
 
 ## CI/CD

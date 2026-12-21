@@ -1,13 +1,18 @@
 import { getDb } from './init';
 import type { ChannelInfo, VideoInfo } from '../youtube/api';
+import { parseChannelRef } from '../youtube/ids';
 
 // =============================================
 // КАНАЛЫ
 // =============================================
 
+/**
+ * Підписатись на канал. Для вже відомого — оновити дані й підписати знову;
+ * видимість і нотатки змінюються, лише якщо їх передали.
+ */
 export function addChannel(
   info: ChannelInfo,
-  visibility: 'private' | 'public' = 'private',
+  visibility?: 'private' | 'public',
   notes?: string
 ): number {
   const db = getDb();
@@ -15,32 +20,61 @@ export function addChannel(
     INSERT INTO channels (youtube_id, handle, name, description, thumbnail_url,
                           subscriber_count, video_count, visibility, notes)
     VALUES (@youtube_id, @handle, @name, @description, @thumbnail_url,
-            @subscriber_count, @video_count, @visibility, @notes)
+            @subscriber_count, @video_count, COALESCE(@visibility, 'private'), @notes)
     ON CONFLICT(youtube_id) DO UPDATE SET
       name             = excluded.name,
       handle           = excluded.handle,
       description      = excluded.description,
       thumbnail_url    = excluded.thumbnail_url,
       subscriber_count = excluded.subscriber_count,
-      video_count      = excluded.video_count
+      video_count      = excluded.video_count,
+      visibility       = COALESCE(@visibility, visibility),
+      notes            = COALESCE(@notes, notes),
+      -- RSS віддає лише 15 останніх відео: після перерви в підписці синхронізуємо як новий канал
+      last_checked_at  = CASE WHEN is_subscribed = 0 THEN NULL ELSE last_checked_at END,
+      is_subscribed    = 1
     RETURNING id
   `).get({
     // Необов'язкові поля ChannelInfo можуть бути відсутні — better-sqlite3 вимагає всі ключі
     handle: null, description: null, thumbnail_url: null, subscriber_count: null, video_count: null,
-    ...info, visibility, notes: notes ?? null,
+    ...info, visibility: visibility ?? null, notes: notes ?? null,
   }) as { id: number };
   return row.id;
 }
 
+/** Канали, на які є підписка */
 export function getChannels(visibility?: 'private' | 'public') {
   const db = getDb();
   return visibility
-    ? db.prepare('SELECT * FROM channels WHERE visibility = ? ORDER BY name').all(visibility) as any[]
-    : db.prepare('SELECT * FROM channels ORDER BY visibility, name').all() as any[];
+    ? db.prepare('SELECT * FROM channels WHERE is_subscribed = 1 AND visibility = ? ORDER BY name').all(visibility) as any[]
+    : db.prepare('SELECT * FROM channels WHERE is_subscribed = 1 ORDER BY visibility, name').all() as any[];
 }
 
 export function getChannel(youtubeId: string) {
   return getDb().prepare('SELECT * FROM channels WHERE youtube_id = ?').get(youtubeId) as any;
+}
+
+/**
+ * Канал з архіву (зокрема відписаний) за ID, @handle чи посиланням. Handle — без
+ * урахування регістру: YouTube віддає @mrbeast, а користувач пише @MrBeast.
+ */
+export function findChannel(input: string): any {
+  const ref = parseChannelRef(input);
+  if ('id' in ref) return getChannel(ref.id);
+  const exact = getChannel(input);
+  if (exact || !('handle' in ref)) return exact;
+  // lower() у SQLite знає лише ASCII, а handle бувають і кирилицею
+  const wanted = ref.handle.toLowerCase();
+  const rows = getDb().prepare('SELECT * FROM channels WHERE handle IS NOT NULL').all() as any[];
+  return rows.find(c => c.handle.replace(/^@/, '').toLowerCase() === wanted);
+}
+
+/** Відписатись; архів каналу (відео, транскрипти, файли) лишається */
+export function unsubscribeChannel(channelDbId: number): { was_subscribed: boolean; videos_kept: number } {
+  const db = getDb();
+  const changed = db.prepare('UPDATE channels SET is_subscribed = 0 WHERE id = ? AND is_subscribed = 1').run(channelDbId).changes;
+  const videos = db.prepare('SELECT COUNT(*) AS n FROM videos WHERE channel_id = ?').get(channelDbId) as { n: number };
+  return { was_subscribed: changed > 0, videos_kept: videos.n };
 }
 
 export function updateChannelChecked(channelId: number) {
@@ -81,14 +115,14 @@ export function getNewVideos(since: string, type?: 'video' | 'short') {
     return db.prepare(`
       SELECT v.*, c.name as channel_name, c.visibility as channel_visibility
       FROM videos v JOIN channels c ON c.id = v.channel_id
-      WHERE v.published_at > ? AND v.type = ?
+      WHERE c.is_subscribed = 1 AND v.published_at > ? AND v.type = ?
       ORDER BY v.published_at DESC
     `).all(since, type) as any[];
   }
   return db.prepare(`
     SELECT v.*, c.name as channel_name, c.visibility as channel_visibility
     FROM videos v JOIN channels c ON c.id = v.channel_id
-    WHERE v.published_at > ?
+    WHERE c.is_subscribed = 1 AND v.published_at > ?
     ORDER BY v.published_at DESC
   `).all(since) as any[];
 }
@@ -121,8 +155,9 @@ export function getKnownVideoIds(youtubeIds: string[]): Set<string> {
   return new Set(rows.map(r => r.youtube_id));
 }
 
-export function markAsSeen(videoYoutubeId: string) {
-  getDb().prepare('UPDATE videos SET is_seen = 1 WHERE youtube_id = ?').run(videoYoutubeId);
+/** false — такого відео в архіві немає */
+export function markAsSeen(videoYoutubeId: string): boolean {
+  return getDb().prepare('UPDATE videos SET is_seen = 1 WHERE youtube_id = ?').run(videoYoutubeId).changes > 0;
 }
 
 export function updateThumbnailPath(videoId: number, filePath: string) {

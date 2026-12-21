@@ -1,5 +1,5 @@
 /**
- * Повна схема БД при старті: init + міграції 002–007 (усі ідемпотентні).
+ * Повна схема БД при старті: init + міграції 002–008 (усі ідемпотентні).
  * Свіжа інсталяція працює без ручного запуску міграцій; актуальна база — без змін.
  */
 import { getDb, initDb } from './init';
@@ -9,8 +9,9 @@ import { migrate004 } from './migrate-004';
 import { migrate005 } from './migrate-005';
 import { migrate006 } from './migrate-006';
 import { migrate007 } from './migrate-007';
+import { migrate008 } from './migrate-008';
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 export function currentSchemaVersion(): number {
   const db = getDb();
@@ -30,5 +31,6 @@ export function ensureSchema(): boolean {
   migrate005();
   migrate006();
   migrate007();
+  migrate008();
   return true;
 }

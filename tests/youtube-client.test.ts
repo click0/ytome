@@ -101,10 +101,22 @@ describe('getChannelInfo', () => {
       youtube_id: 'UCxyz', handle: '@chan', name: 'Chan', description: 'about',
       thumbnail_url: 'https://i/c.jpg', subscriber_count: 1500, video_count: 42,
     });
-    await api.getChannelInfo('UCxyz');
-    await api.getChannelInfo('chan');
-    const params = yt.client.channels.list.mock.calls.map(([p]) => [p.forHandle, p.id]);
-    expect(params).toEqual([['chan', undefined], [undefined, ['UCxyz']], ['chan', undefined]]);
+    const id = 'UC_x5XG1OV2P6uZZ5FSM9Ttw';
+    yt.client.channels.list.mockClear();
+    for (const ref of [id, 'chan', '@UCLA', 'UCLA', `https://www.youtube.com/channel/${id}/videos`,
+      'https://youtube.com/@%D0%BA%D0%B0%D0%BD%D0%B0%D0%BB?si=x', 'youtube.com/user/oldname', 'https://www.youtube.com/c/Custom']) {
+      await api.getChannelInfo(ref);
+    }
+    const params = yt.client.channels.list.mock.calls.map(([p]) => p.id?.[0] ?? (p.forUsername ? `user:${p.forUsername}` : `@${p.forHandle}`));
+    expect(params).toEqual([id, '@chan', '@UCLA', '@UCLA', id, '@канал', 'user:oldname', '@Custom']);
+  });
+
+  it('a stream longer than a day keeps its duration; an unknown duration is not a short', async () => {
+    yt.client.videos.list.mockResolvedValueOnce({ data: { items: [
+      apiVideo('d1', { contentDetails: { duration: 'P1DT2H3M4S' } }), apiVideo('d2', { contentDetails: { duration: 'P0D' } }),
+    ] } });
+    const v = await api.getVideosByIds(['d1', 'd2'], 'UCx');
+    expect(v.map(x => [x.duration_sec, x.type])).toEqual([[93_784, 'video'], [undefined, 'video']]);
   });
 
   it('not found → null; API errors are reported, not disguised as "not found"; quota is counted', async () => {

@@ -26,3 +26,21 @@ describe('ensureSchema', () => {
     expect(schema.ensureSchema()).toBe(false);
   });
 });
+
+describe('migration 008 on an existing database', () => {
+  it('keeps every channel subscribed and can run twice', async () => {
+    const init = await import('../src/db/init');
+    const schema = await import('../src/db/schema');
+    const { migrate008 } = await import('../src/db/migrate-008');
+    const db = init.getDb();
+    // база версії 7: колонки ще немає
+    db.exec('ALTER TABLE channels DROP COLUMN is_subscribed');
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', '7')").run();
+    db.prepare("INSERT INTO channels (youtube_id, name) VALUES ('UCold', 'Old')").run();
+
+    expect(schema.ensureSchema()).toBe(true);
+    migrate008();
+    expect(schema.currentSchemaVersion()).toBe(8);
+    expect(db.prepare('SELECT youtube_id, is_subscribed FROM channels').all()).toEqual([{ youtube_id: 'UCold', is_subscribed: 1 }]);
+  });
+});

@@ -10,9 +10,9 @@ import { useTempStorage, initTestDb, cleanup } from './helpers/temp-db';
 const net = vi.hoisted(() => ({ request: vi.fn(), get: vi.fn(), subtitles: vi.fn() }));
 
 vi.mock('axios', () => ({ default: { request: net.request, get: net.get } }));
-vi.mock('../src/youtube/ytdlp', () => ({
+vi.mock('../src/youtube/ytdlp', async (orig) => ({
+  ...(await orig<typeof import('../src/youtube/ytdlp')>()),
   downloadSubtitles: net.subtitles,
-  srtToText: (s: string) => s.replace(/\n/g, ' ').trim(),
 }));
 
 const { tmp, storage } = useTempStorage('trexport');
@@ -59,10 +59,19 @@ describe('lookupVideoMeta', () => {
 describe('fetchTranscript yt-dlp fallback', () => {
   it('when YouTube blocks the player, subtitles from yt-dlp are used', async () => {
     blockedYoutube();
-    net.subtitles.mockResolvedValueOnce('Привіт\nсвіт');
+    net.subtitles.mockResolvedValueOnce({ language: 'uk', srt: '1\n00:01:05,500 --> 00:01:07,000\nПривіт\nсвіт\n' });
     const r = await api.fetchTranscript('dQw4w9WgXcQ', 'uk', { cookiePath: '/c.txt' });
-    expect(r).toEqual({ text: 'Привіт світ', segments: [], language: 'uk', source: 'yt-dlp' });
+    // таймкоди з .srt зберігаються — тож працюють і розділи, і експорт з часом
+    expect(r).toEqual({
+      text: 'Привіт світ', segments: [{ start: 65.5, dur: 1.5, text: 'Привіт світ' }], language: 'uk', source: 'yt-dlp',
+    });
     expect(net.subtitles).toHaveBeenCalledWith('dQw4w9WgXcQ', 'uk', '/c.txt');
+  });
+
+  it('English subtitles given instead of the missing language are labelled as English', async () => {
+    blockedYoutube();
+    net.subtitles.mockResolvedValueOnce({ language: 'en', srt: '1\n00:00:00,000 --> 00:00:01,000\nHello\n' });
+    expect(await api.fetchTranscript('dQw4w9WgXcQ', 'uk')).toMatchObject({ text: 'Hello', language: 'en' });
   });
 
   it('yt-dlp crash still reports the original reason', async () => {
@@ -75,7 +84,7 @@ describe('fetchTranscript yt-dlp fallback', () => {
 describe('exportTranscriptToFile', () => {
   it('video outside the archive: fetched, not cached, header from oEmbed, language in the name', async () => {
     blockedYoutube();
-    net.subtitles.mockResolvedValueOnce('Текст');
+    net.subtitles.mockResolvedValueOnce({ language: 'ru', srt: 'Текст' });
     net.get.mockResolvedValueOnce({ data: { title: 'Title', author_name: 'Chan' } });
 
     const r = await ex.exportTranscriptToFile('dQw4w9WgXcQ', { language: 'ru', timestamps: true });

@@ -6,6 +6,8 @@
  * Номер детермінований: не зсувається, коли пізніше архівується старіше відео.
  */
 
+import { escapeXml } from '../text';
+
 export interface NfoChannel {
   youtube_id: string;
   name: string;
@@ -22,16 +24,7 @@ export interface NfoVideo {
   summary?: string | null;       // AI-підсумок транскрипту (TL;DR, тези, розділи)
 }
 
-export function escapeXml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;')
-    // Керуючі символи заборонені в XML 1.0
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
-}
+export { escapeXml };
 
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
 
@@ -82,8 +75,10 @@ export function episodeCode(season: number, episode: number): string {
 export function episodeBaseName(channelName: string, video: NfoVideo, dayIndex: number): string {
   const season = seasonOf(video.published_at);
   const code = episodeCode(season, episodeOf(video.published_at, dayIndex));
-  // 200 байтів + "-thumb.jpg" / ".nfo" / ".webm" укладаються в 255
-  return sanitizeFilename(`${channelName} - ${code} - ${video.title}`, 200);
+  // 200 байтів + "-thumb.jpg" / ".nfo" / ".webm" укладаються в 255. Назву каналу обмежуємо
+  // окремо: 100 символів кирилиці — уже 200 байтів, і код епізоду не вміщався б —
+  // усі відео каналу отримували б одне ім'я, а в бібліотеку потрапляло б лише перше
+  return sanitizeFilename(`${truncateBytes(channelName, 150)} - ${code} - ${video.title}`, 200);
 }
 
 function parseTags(tags?: string | null): string[] {

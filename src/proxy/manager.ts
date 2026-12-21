@@ -85,7 +85,7 @@ export function addProxy(input: {
       enabled = excluded.enabled
     RETURNING *
   `).get(
-    input.url,
+    input.url.trim(),
     parsed.protocol,
     parsed.host,
     parsed.port,
@@ -113,15 +113,29 @@ export function listProxies(): ProxyConfig[] {
   return rows.map(rowToProxy);
 }
 
+const PROXY_MODES: readonly ProxyMode[] = ['disabled', 'single', 'rotation', 'fallback'];
+
+/**
+ * Режим проксі: вибраний через proxy_set_mode, інакше PROXY_MODE з .env. Раніше
+ * PROXY_MODE не читався зовсім: з PROXY_MODE=single трафік ішов напряму.
+ */
 export function getProxyMode(): ProxyMode {
-  const db = getDb();
-  const row = db.prepare("SELECT value FROM settings WHERE key = 'proxy_mode'").get() as any;
-  return (row?.value as ProxyMode) || 'disabled';
+  const rows = getDb().prepare(
+    "SELECT key, value FROM settings WHERE key IN ('proxy_mode', 'proxy_mode_chosen')"
+  ).all() as Array<{ key: string; value: string }>;
+  const stored = (rows.find(r => r.key === 'proxy_mode')?.value as ProxyMode) || 'disabled';
+  // 'disabled' без позначки вибору — лише початкове значення з міграції
+  if (stored !== 'disabled' || rows.some(r => r.key === 'proxy_mode_chosen')) return stored;
+  const env = (process.env.PROXY_MODE || '').trim().toLowerCase() as ProxyMode;
+  if (!env || PROXY_MODES.includes(env)) return env || 'disabled';
+  // Одруківка не повинна тихо пустити трафік напряму
+  throw new Error(`PROXY_MODE="${env}" in .env is not valid: use ${PROXY_MODES.join(', ')}`);
 }
 
 export function setProxyMode(mode: ProxyMode): void {
-  const db = getDb();
-  db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('proxy_mode', ?)").run(mode);
+  const set = getDb().prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
+  set.run('proxy_mode', mode);
+  set.run('proxy_mode_chosen', '1');
 }
 
 // =============================================
@@ -272,19 +286,27 @@ function markHealthy(id: number, ok: boolean, error?: string) {
   `).run(ok ? 1 : 0, ok ? 1 : 0, error || null, id);
 }
 
+const DEFAULT_PORT: Record<ProxyProtocol, number> = { http: 80, https: 443, socks5: 1080 };
+
 function parseProxyUrl(raw: string): {
   protocol: ProxyProtocol; host: string; port: number;
   username?: string; password?: string;
 } {
   // Нормалізуємо socks5h → socks5
-  const normalized = raw.replace(/^socks5h:\/\//, 'socks5://');
+  const normalized = raw.trim().replace(/^socks5h:\/\//i, 'socks5://');
+  if (!URL.canParse(normalized)) throw new Error('Invalid proxy URL');
   const u = new URL(normalized);
 
-  const protocol = (u.protocol.replace(':', '') as ProxyProtocol) || 'http';
+  // Невідома схема (socks4, ftp) раніше тихо ставала http — проксі не працював без пояснень
+  const protocol = u.protocol.replace(':', '') as ProxyProtocol;
+  if (!(protocol in DEFAULT_PORT)) {
+    throw new Error(`Unsupported proxy protocol "${protocol}": use http, https, socks5 or socks5h`);
+  }
+  if (!u.hostname) throw new Error('Invalid proxy URL: no host');
   return {
-    protocol: ['http','https','socks5'].includes(protocol) ? protocol : 'http',
+    protocol,
     host:     u.hostname,
-    port:     parseInt(u.port) || (protocol === 'https' ? 443 : 1080),
+    port:     parseInt(u.port) || DEFAULT_PORT[protocol],   // u.port порожній і для явного типового порту
     username: u.username || undefined,
     password: u.password || undefined,
   };

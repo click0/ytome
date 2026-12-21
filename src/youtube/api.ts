@@ -6,7 +6,11 @@ import { pipeline } from 'stream/promises';
 import dotenv from 'dotenv';
 import { trackQuota, assertQuota } from '../db/quota';
 import { axiosProxyConfig, googleApiProxyConfig, selectProxy, buildAgent } from '../proxy/manager';
-import { downloadSubtitles, srtToText } from './ytdlp';
+import { downloadSubtitles, parseSrt, srtToText } from './ytdlp';
+import { parseChannelRef } from './ids';
+import { parseIsoDuration } from './duration';
+import { decodeEntities } from '../text';
+import { envInt } from '../env';
 import { getTranscriptCached, transcriptMatchesLanguage } from '../cache/resolver';
 import { createLogger } from '../logger';
 import { safeErrorMessage } from '../redact';
@@ -18,7 +22,7 @@ dotenv.config({ quiet: true });
 
 const log = createLogger('youtube');
 
-const API_TIMEOUT = parseInt(process.env.YOUTUBE_API_TIMEOUT || '15000');
+const API_TIMEOUT = envInt('YOUTUBE_API_TIMEOUT', 15_000);
 
 // YouTube client без проксі
 const youtube = google.youtube({
@@ -80,7 +84,7 @@ export interface VideoInfo {
 // =============================================
 
 /**
- * Канал за ID чи @handle. null — каналу немає; помилки API (квота, ключ, мережа)
+ * Канал за ID, @handle чи посиланням. null — каналу немає; помилки API (квота, ключ, мережа)
  * кидаються далі, щоб не видаватись за «канал не знайдено».
  */
 export async function getChannelInfo(channelIdOrHandle: string): Promise<ChannelInfo | null> {
@@ -91,13 +95,10 @@ export async function getChannelInfo(channelIdOrHandle: string): Promise<Channel
     maxResults: 1,
   };
 
-  if (channelIdOrHandle.startsWith('@')) {
-    params.forHandle = channelIdOrHandle.slice(1);
-  } else if (channelIdOrHandle.startsWith('UC')) {
-    params.id = [channelIdOrHandle];
-  } else {
-    params.forHandle = channelIdOrHandle;
-  }
+  const ref = parseChannelRef(channelIdOrHandle);
+  if ('id' in ref) params.id = [ref.id];
+  else if ('username' in ref) params.forUsername = ref.username;
+  else params.forHandle = ref.handle;
 
   let res;
   try {
@@ -186,7 +187,7 @@ export async function getVideosByIds(
   return videoIds.flatMap(vid => {
     const d = details.get(vid);
     if (!d) return [];
-    const durationSec = parseDuration(d.contentDetails?.duration);
+    const durationSec = parseIsoDuration(d.contentDetails?.duration);
     const isShort = durationSec !== null && durationSec <= 60;
     const live = d.snippet?.liveBroadcastContent;
 
@@ -318,14 +319,11 @@ export async function fetchTranscript(
     };
     const segments = await fetchYT(videoId, config);
 
-    const text = segments.map(s => s.text).join(' ');
+    // YouTube екранує текст двічі ("don&amp;#39;t"), а бібліотека розекрановує один раз
+    const clean = segments.map(s => ({ start: s.offset, dur: s.duration, text: decodeEntities(s.text) }));
     return {
-      text,
-      segments: segments.map(s => ({
-        start: s.offset,
-        dur:   s.duration,
-        text:  s.text,
-      })),
+      text: clean.map(s => s.text).join(' '),
+      segments: clean,
       language: segments[0]?.lang || lang || 'auto',
       source:   'youtube-transcript-plus',
     };
@@ -334,11 +332,10 @@ export async function fetchTranscript(
     log.warn({ videoId, error: safeErrorMessage(err), playability: diag.playability?.status },
       'youtube-transcript-plus failed, trying yt-dlp fallback');
     try {
-      const srt = await downloadSubtitles(videoId, lang || 'en', opts.cookiePath);
-      if (srt) {
-        const text = srtToText(srt);
-        return { text, segments: [], language: lang || 'auto', source: 'yt-dlp' };
-      }
+      const subs = await downloadSubtitles(videoId, lang, opts.cookiePath);
+      const text = subs ? srtToText(subs.srt) : '';
+      // Мова — та, яку справді завантажено: замість відсутньої може прийти англійська
+      if (subs && text) return { text, segments: parseSrt(subs.srt), language: subs.language, source: 'yt-dlp' };
     } catch (e2) {
       log.error({ videoId, error: safeErrorMessage(e2) }, 'yt-dlp fallback also failed');
     }
@@ -397,18 +394,4 @@ export async function downloadThumbnail(
     log.error({ id, error: safeErrorMessage(err) }, 'thumbnail download failed');
     return null;
   }
-}
-
-// =============================================
-// Утилиты
-// =============================================
-
-/** ISO 8601 duration → секунды. PT1H2M3S → 3723 */
-function parseDuration(iso?: string | null): number | null {
-  if (!iso) return null;
-  const m = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
-  if (!m) return null;
-  return (parseInt(m[1] || '0') * 3600)
-       + (parseInt(m[2] || '0') * 60)
-       + parseInt(m[3] || '0');
 }

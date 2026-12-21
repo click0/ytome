@@ -20,6 +20,7 @@ import path from 'path';
 import { downloadAudioForTranscription } from './ytdlp';
 import { safeErrorMessage } from '../redact';
 import { createLogger } from '../logger';
+import { envInt } from '../env';
 
 const execFileAsync = promisify(execFile);
 const log = createLogger('whisper');
@@ -67,7 +68,7 @@ export function whisperProvider(opts: { explicit?: boolean; preferred?: WhisperP
 
 /** Найдовше відео, яке погоджуємось розпізнавати (хвилин) */
 function maxMinutes(): number {
-  return parseInt(process.env.WHISPER_MAX_MINUTES || '180');
+  return envInt('WHISPER_MAX_MINUTES', 180);
 }
 
 const LANGUAGE_CODES: Record<string, string> = {
@@ -114,7 +115,9 @@ async function transcribeChunk(file: string, provider: WhisperProvider, lang?: s
   form.append('model', cfg.model);
   form.append('response_format', 'verbose_json');
   form.append('temperature', '0');
-  if (lang && /^[a-z]{2}$/.test(lang)) form.append('language', lang);
+  // API чекає код мови без регіону: pt-BR → pt
+  const base = lang?.split('-')[0];
+  if (base && /^[a-z]{2}$/.test(base)) form.append('language', base);
 
   try {
     const res = await axios.post(cfg.endpoint, form, {
@@ -128,6 +131,12 @@ async function transcribeChunk(file: string, provider: WhisperProvider, lang?: s
     const detail = e.response?.data?.error?.message || e.message;
     throw new WhisperError(`${provider} Whisper${status ? ` HTTP ${status}` : ''}: ${safeErrorMessage(detail)}`);
   }
+}
+
+/** Число секунд із відповіді: API віддає і 12.5, і "12.5" */
+function seconds(v: unknown): number | null {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
 /** Розпізнати аудіо відео. Кидає WhisperError з поясненням. */
@@ -156,12 +165,15 @@ export async function transcribeWithWhisper(videoId: string, opts: {
       for (const s of data.segments || []) {
         const text = String(s.text || '').trim();
         if (!text) continue;
-        segments.push({ start: offset + s.start, dur: Math.max(0, s.end - s.start), text });
+        // Без часу сегмент лишається на початку шматка: NaN у таймкодах гірший
+        const start = seconds(s.start) ?? 0;
+        segments.push({ start: offset + start, dur: Math.max(0, (seconds(s.end) ?? start) - start), text });
       }
+      const duration = seconds(data.duration) || CHUNK_SECONDS;
       if (!data.segments?.length && data.text?.trim()) {
-        segments.push({ start: offset, dur: data.duration || CHUNK_SECONDS, text: data.text.trim() });
+        segments.push({ start: offset, dur: duration, text: data.text.trim() });
       }
-      offset += typeof data.duration === 'number' ? data.duration : CHUNK_SECONDS;
+      offset += duration;
     }
     if (segments.length === 0) throw new WhisperError('Whisper не розпізнав мовлення в аудіо');
 

@@ -289,3 +289,27 @@ describe('linkFile fallback chain', () => {
     expect(r.hardlinked + r.symlinked).toBe(0);
   });
 });
+
+describe('damaged data does not stop the export', () => {
+  it('a broken symlink at the target is replaced', () => {
+    const src = path.join(TMP, 'orig.mp4');
+    const dst = path.join(TMP, 'episode.mp4');
+    fs.writeFileSync(src, 'bytes');
+    fs.symlinkSync(path.join(TMP, 'moved-away.mp4'), dst);
+    expect(lib.linkFile(src, dst)).toBe('hardlink');
+    expect(fs.readFileSync(dst, 'utf-8')).toBe('bytes');
+  });
+
+  it('one video with an invalid date is reported, the rest of the channel is exported', async () => {
+    const { getDb } = await import('../src/db/init');
+    const db = getDb();
+    const file = path.join(STORAGE, 'media', 'video', 'bad1.mp4');
+    fs.writeFileSync(file, 'x');
+    const { id } = db.prepare("SELECT id FROM channels WHERE youtube_id = 'UCtest'").get() as { id: number };
+    db.prepare("INSERT INTO videos (youtube_id, channel_id, title, published_at, video_path) VALUES ('bad1', ?, 'Bad', 'yesterday', ?)").run(id, file);
+    const r = await lib.exportLibrary({});
+    expect(r.errors).toEqual(['bad1: invalid published_at "yesterday"']);
+    expect(fs.readdirSync(seasonDir).filter(f => f.endsWith('.mp4'))).toHaveLength(2);
+    db.prepare("DELETE FROM videos WHERE youtube_id = 'bad1'").run();
+  });
+});
