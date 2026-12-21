@@ -6,13 +6,14 @@ import { getNextProxy, getProxyMode } from '../proxy/manager';
 import { createLogger } from '../logger';
 import { redactCredentials, safeErrorMessage } from '../redact';
 import { assertVideoId, isVideoId } from './ids';
-import { decodeEntities } from '../text';
+import { decodeEntities, UNSAFE_FOR_OS } from '../text';
 import { envInt } from '../env';
 
 const execFileAsync = promisify(execFile);
 const log = createLogger('ytdlp');
 
 const STORAGE_PATH = process.env.STORAGE_PATH || './storage';
+const UNSAFE_CHARS = new RegExp(UNSAFE_FOR_OS.source, 'gu');
 const YTDLP_BIN    = process.env.YTDLP_BIN    || 'yt-dlp'; // або повний шлях
 // З ретраями та backoff великий файл може качатись довше — 30 хв за замовчуванням
 const DOWNLOAD_TIMEOUT_MS = envInt('YTDLP_TIMEOUT_MIN', 30, { max: 24 * 60 }) * 60 * 1000;
@@ -369,7 +370,7 @@ export async function searchVideos(query: string, opts: { limit?: number } = {})
   }
   const limit = Math.max(1, Math.min(50, opts.limit ?? 10));
   const args = [
-    `ytsearch${limit}:${query}`,
+    `ytsearch${limit}:${query.replace(UNSAFE_CHARS, ' ')}`,
     ...BASE_ARGS,
     '--flat-playlist', '--dump-single-json',
     '--no-warnings', '--quiet',

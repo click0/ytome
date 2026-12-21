@@ -8,6 +8,7 @@
 import { z } from 'zod';
 import { extractVideoId } from '../youtube/ids';
 import { parseIsoDate, parseSince } from '../db/time';
+import { UNSAFE_FOR_OS } from '../text';
 
 // =============================================
 // Helpers
@@ -22,6 +23,7 @@ const channelIdOrHandle = z.string().trim().min(1, 'channel is required');
 // Без default: інакше повторна підписка без visibility робила б публічний канал приватним
 const visibility = z.enum(['private', 'public']);
 const since = z.string().refine(v => !v.trim() || parseSince(v) !== null, 'since: ISO date (2026-12-31) or a period like 12h, 3d, 2w, 1m, 1y');
+const filePath = z.string().max(4096).refine(v => !UNSAFE_FOR_OS.test(v), 'file path contains characters that are not allowed');
 const visibilityFilter = z.enum(['all', 'private', 'public']).default('all');
 
 // =============================================
@@ -152,7 +154,7 @@ export const exportJsonSchema = z.object({
 });
 
 export const importOpmlSchema = z.object({
-  file_path:          z.string().min(1, 'file_path is required'),
+  file_path:          filePath.min(1, 'file_path is required'),
   default_visibility: z.enum(['private', 'public']).default('private').optional(),
 });
 
@@ -209,7 +211,8 @@ export const downloadSchema = z.object({
 // =============================================
 
 export const proxyAddSchema = z.object({
-  url:     z.string().url('Invalid proxy URL'),
+  // yt-dlp отримує цю адресу через змінну середовища
+  url:     z.string().url('Invalid proxy URL').refine(v => !UNSAFE_FOR_OS.test(v), 'Invalid proxy URL'),
   label:   z.string().optional(),
   enabled: z.boolean().default(true).optional(),
 });
@@ -265,7 +268,7 @@ export const quotaStatusSchema = z.object({
 export const profileAddSchema = z.object({
   name:            z.string().min(1, 'name is required'),
   youtube_api_key: z.string().optional(),
-  cookie_path:     z.string().optional(),
+  cookie_path:     filePath.optional(),
   notes:           z.string().optional(),
 });
 

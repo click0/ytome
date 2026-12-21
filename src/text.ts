@@ -21,6 +21,13 @@ export function decodeEntities(s: string): string {
   });
 }
 
+/**
+ * Символи, яких не можна передавати системі — у шляху до файлу, аргументі чи змінній
+ * середовища процесу: NUL і «несимволи» Unicode (U+FFFE, U+10FFFF…). U+10FFFF на Windows
+ * аварійно завершує весь процес Node — assert у libuv, який не перехопити через try/catch.
+ */
+export const UNSAFE_FOR_OS = /[\0\p{Noncharacter_Code_Point}]/u;
+
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 /** Текст для XML 1.0: розмітка екранована, заборонені символи прибрані */

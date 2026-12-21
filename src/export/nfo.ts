@@ -6,7 +6,7 @@
  * Номер детермінований: не зсувається, коли пізніше архівується старіше відео.
  */
 
-import { escapeXml } from '../text';
+import { escapeXml, UNSAFE_FOR_OS } from '../text';
 
 export interface NfoChannel {
   youtube_id: string;
@@ -26,6 +26,7 @@ export interface NfoVideo {
 
 export { escapeXml };
 
+const UNSAFE_CHARS = new RegExp(UNSAFE_FOR_OS.source, 'gu');
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
 
 /** Обрізати до maxBytes байтів UTF-8, не розрізаючи символ */
@@ -49,6 +50,7 @@ function truncateBytes(s: string, maxBytes: number): string {
 export function sanitizeFilename(s: string, maxBytes = 120): string {
   const clean = (v: string) => v
     .replace(/[<>:"/\\|?*\x00-\x1F\x7F]/g, '')
+    .replace(UNSAFE_CHARS, '')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/[. ]+$/, '');            // Windows не любить крапку/пробіл у кінці

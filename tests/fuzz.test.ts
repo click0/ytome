@@ -334,6 +334,7 @@ describe('NFO and file names', () => {
       expect(f).not.toMatch(/[<>:"/\\|?*\x00-\x1F\x7F]|[. ]$/);
       expect(f).not.toMatch(/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i);
       expect(f.isWellFormed()).toBe(true);
+      expect(f).not.toMatch(/\p{Noncharacter_Code_Point}/u);
     }));
   });
 

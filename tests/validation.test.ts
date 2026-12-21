@@ -236,4 +236,11 @@ describe('validateArgs', () => {
     });
   });
 
+  it('a file path that would crash Node on Windows (U+10FFFF) or contains NUL is refused', () => {
+    for (const bad of ['C:\\x\u{10FFFF}.opml', '/tmp/\uFFFE.opml', '/tmp/a\0.opml']) {
+      expect(() => validateArgs('import_opml', { file_path: bad }), JSON.stringify(bad)).toThrow(/not allowed/);
+      expect(() => validateArgs('profile_add', { name: 'p', cookie_path: bad })).toThrow(/not allowed/);
+    }
+    expect(() => validateArgs('import_opml', { file_path: 'C:\\Завантаження\\підписки 🎬.opml' })).not.toThrow();
+  });
 });

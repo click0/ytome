@@ -265,6 +265,10 @@ describe('searchVideos', () => {
     proc.calls = [];
     await y.searchVideos('x', { limit: 0 });
     expect(downloadCall().args[0]).toBe('ytsearch1:x');
+    // NUL в аргументі — TypeError, а U+10FFFF на Windows завершує весь процес
+    proc.calls = [];
+    await y.searchVideos('rust\0tutorial\u{10FFFF}🎬');
+    expect(downloadCall().args[0]).toBe('ytsearch10:rust tutorial 🎬');
   });
 
   it('broken output and failures are errors without credentials', async () => {

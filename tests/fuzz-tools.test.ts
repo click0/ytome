@@ -12,7 +12,7 @@ import fs from 'fs';
 import path from 'path';
 import { useTempStorage, initTestDb, seedChannel, seedVideo, cleanup } from './helpers/temp-db';
 
-const net = vi.hoisted(() => ({ reply: null as unknown }));
+const net = vi.hoisted(() => ({ reply: null as unknown, unsafeArgs: [] as string[] }));
 const answer = async () => {
   if (net.reply === undefined) throw Object.assign(new Error('network down'), { response: { status: 503 } });
   return { status: 200, data: net.reply, headers: {} };
@@ -35,6 +35,9 @@ vi.mock('googleapis', () => {
 vi.mock('child_process', () => ({
   execFile: (_bin: string, args: string[], opts: any, cb?: any) => {
     const done = typeof opts === 'function' ? opts : cb;
+    // Справжній execFile кидає на NUL, а U+10FFFF на Windows завершує весь процес Node
+    const env = Object.values((typeof opts === 'object' && opts?.env) || {}) as string[];
+    net.unsafeArgs.push(...[...args, ...env].filter(a => /[\0\p{Noncharacter_Code_Point}]/u.test(a)));
     setImmediate(() => (args[0] === '--version'
       ? done(null, { stdout: '2026.09.01\n', stderr: '' })
       : done(new Error('yt-dlp: unavailable'))));
@@ -131,6 +134,10 @@ describe('every MCP tool on arbitrary arguments', () => {
       if (isBug(failure)) throw new Error(`${name}(${JSON.stringify(args)}): ${(failure as Error).stack}`);
     }), { numRuns: Math.max(10, Math.round(RUNS / 5)) });
   }, 120_000);
+
+  it('passed nothing dangerous to child processes', () => {
+    expect(net.unsafeArgs).toEqual([]);
+  });
 
   it('left nothing outside the storage folder', () => {
     expect(fs.readdirSync(tmp)).toEqual(['storage']);
