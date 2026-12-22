@@ -36,7 +36,7 @@ import { checkAllProviders } from '../ai/providers';
 import { checkClaudeModels } from '../ai/claude';
 import { downloadVideo, downloadSubtitles, srtToText, checkYtDlp, searchVideos } from '../youtube/ytdlp';
 import { addFilterRule, removeFilterRule, setFilterEnabled, listFilterRules, clearFilterRules } from '../filters/index';
-import { getQuotaStatus, getQuotaHistory, getQuotaBreakdown, QUOTA_COSTS } from '../db/quota';
+import { getQuotaStatus, getQuotaHistory, getQuotaBreakdown, QUOTA_COSTS, type QuotaBucket } from '../db/quota';
 import { addProfile, getProfile, removeProfile, listProfiles, setDefaultProfile, assignChannelProfile, profileOptsForVideo } from '../profiles/manager';
 import { googleAuthAvailable } from '../google/auth';
 import { backupDatabase, exportTranscriptToDrive, listDriveFiles } from '../google/drive';
@@ -167,7 +167,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'search_videos',
     description: 'Пошук відео на YouTube через yt-dlp — без API-ключа й без витрат квоти ' +
-      '(search.list коштує 100 одиниць). Порядок — за релевантністю. Позначає відео, що вже є в архіві',
+      '(викликів search.list лише 100 на день). Порядок — за релевантністю. Позначає відео, що вже є в архіві',
     inputSchema: {
       type: 'object',
       properties: {
@@ -561,7 +561,7 @@ export const TOOLS: Tool[] = [
 
   {
     name: 'quota_status',
-    description: 'Перевірити використання безкоштовної квоти YouTube API (10 000 одиниць/день)',
+    description: 'Перевірити використання безкоштовної квоти YouTube API: 10 000 одиниць на день і окремо 100 викликів search.list (перша синхронізація каналів)',
     inputSchema: {
       type: 'object',
       properties: {
@@ -866,7 +866,7 @@ function groupNotFound(ref: string) {
 }
 
 function buildBar(percent: number): string {
-  const filled = Math.round(percent / 5);
+  const filled = Math.min(20, Math.round(percent / 5));
   const empty  = 20 - filled;
   const color  = percent >= 95 ? '🔴' : percent >= 80 ? '🟡' : '🟢';
   return `${color} [${'█'.repeat(filled)}${'░'.repeat(empty)}] ${percent}%`;
@@ -1568,18 +1568,17 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
       const history   = getQuotaHistory(args.history_days || 7);
       const breakdown = args.breakdown ? getQuotaBreakdown() : undefined;
 
-      const bar = buildBar(status.percent);
+      const show = (b: QuotaBucket) => ({
+        used:      b.used,
+        remaining: b.remaining,
+        limit:     b.limit,
+        percent:   `${b.percent}%`,
+        bar:       buildBar(b.percent),
+        status:    b.critical ? '🔴 критично' : b.warning ? '🟡 увага' : '🟢 норма',
+      });
 
       return ok({
-        today: {
-          date:      status.date,
-          used:      status.used,
-          remaining: status.remaining,
-          limit:     status.limit,
-          percent:   `${status.percent}%`,
-          bar,
-          status:    status.critical ? '🔴 критично' : status.warning ? '🟡 увага' : '🟢 норма',
-        },
+        today: { date: status.date, ...show(status), search: show(status.search) },
         costs_reference: QUOTA_COSTS,
         history,
         ...(breakdown ? { breakdown_today: breakdown } : {}),

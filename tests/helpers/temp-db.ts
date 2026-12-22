@@ -58,6 +58,15 @@ export function seedVideo(
     v.duration_sec ?? null) as { id: number }).id;
 }
 
+/** Витрачена сьогодні квота: спільні одиниці й окремо виклики search.list */
+export async function spendQuota(spent: { units?: number; searches?: number }): Promise<void> {
+  const { getDb } = await import('../../src/db/init');
+  const { quotaDay } = await import('../../src/db/quota');
+  const add = getDb().prepare('INSERT INTO quota_log (date, operation, units) VALUES (?, ?, ?)');
+  if (spent.units) add.run(quotaDay(), 'videos.list', spent.units);
+  for (let i = 0; i < (spent.searches ?? 0); i++) add.run(quotaDay(), 'search.list', 1);
+}
+
 export function cleanup(tmp: string, closeDb?: () => void): void {
   closeDb?.();
   fs.rmSync(tmp, { recursive: true, force: true });

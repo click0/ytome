@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vites
 import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
-import { useTempStorage, initTestDb, cleanup } from './helpers/temp-db';
+import { useTempStorage, initTestDb, cleanup, spendQuota } from './helpers/temp-db';
 
 const yt = vi.hoisted(() => {
   const client = {
@@ -49,7 +49,7 @@ beforeEach(() => {
   for (const group of Object.values(yt.client)) group.list.mockReset();
   yt.youtube.mockClear();
   yt.axiosGet.mockReset();
-  init.getDb().exec('DELETE FROM quota_log; DELETE FROM quota_daily;');
+  init.getDb().exec('DELETE FROM quota_log;');
 });
 
 const used = () => quota.getQuotaBreakdown().reduce((acc, r) => ({ ...acc, [r.operation]: r.total_units }), {});
@@ -173,7 +173,7 @@ describe('getChannelVideos / getVideosByIds', () => {
       thumbnail_url: 'https://i/v1.jpg', tags: ['x'], language: 'uk', live_status: 'none',
     });
     expect(r.videos[1]).toMatchObject({ duration_sec: 45, type: 'short', live_status: 'upcoming' });
-    expect(used()).toEqual({ 'search.list': 100, 'videos.list': 1 });
+    expect(used()).toEqual({ 'search.list': 1, 'videos.list': 1 });
   });
 
   it('batches by 50 ids, drops videos the API did not return', async () => {
@@ -189,10 +189,12 @@ describe('getChannelVideos / getVideosByIds', () => {
     expect(await api.getVideosByIds([], 'UCxyz')).toEqual([]);
   });
 
-  it('refuses search.list when the daily quota cannot cover it', async () => {
-    quota.trackQuota('search.list', undefined, 100);
-    await expect(api.getChannelVideos('UCxyz')).rejects.toThrow(/quota exceeded/);
+  it('refuses search.list after 100 calls a day; other methods have their own limit', async () => {
+    await spendQuota({ searches: 100 });
+    await expect(api.getChannelVideos('UCxyz')).rejects.toThrow(/quota exceeded.*100\/100 search\.list calls/);
     expect(yt.client.search.list).not.toHaveBeenCalled();
+    yt.client.videos.list.mockResolvedValueOnce({ data: { items: [apiVideo('v1')] } });
+    expect(await api.getVideosByIds(['v1'], 'UCxyz')).toHaveLength(1);
   });
 });
 

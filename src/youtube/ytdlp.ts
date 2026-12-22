@@ -359,8 +359,8 @@ export interface SearchResult {
 }
 
 /**
- * Пошук через yt-dlp ("ytsearchN:") — без API-ключа й квоти (search.list коштує
- * 100 одиниць). Плоский режим: без відкриття кожного відео. Лише за релевантністю:
+ * Пошук через yt-dlp ("ytsearchN:") — без API-ключа й квоти (викликів search.list
+ * лише 100 на день). Плоский режим: без відкриття кожного відео. Лише за релевантністю:
  * yt-dlp прибрав "ytsearchdate", а сортування за датою в URL пошуку YouTube ігнорує.
  */
 export async function searchVideos(query: string, opts: { limit?: number } = {}): Promise<SearchResult[]> {

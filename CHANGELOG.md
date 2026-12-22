@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-22
+
+### Changed
+- `quota_status` показує виклики `search.list` окремо (`today.search`, `history[].searches`);
+  в експорті статистики в Sheets з'явилась колонка Searches
+
+### Fixed
+- Квота рахувалась за старими правилами: кожен `search.list` знімав 100 одиниць зі спільних 10 000. З
+  червня 2026 пошук має власний ліміт, 100 викликів на день, і спільних одиниць не витрачає. Тепер,
+  коли пошук вичерпано, на завтра відкладається лише перша синхронізація нових каналів, а решта
+  перевіряється далі — раніше зупинялась уся перевірка
+- `doctor` радив чекати скидання квоти опівночі UTC, насправді це північ за тихоокеанським часом
+
 ## [1.1.0] - 2026-12-22
 
 ### Added
@@ -320,7 +333,8 @@
 
 - Перший публічний реліз
 
-[Unreleased]: https://github.com/click0/ytome/compare/v1.1...HEAD
+[Unreleased]: https://github.com/click0/ytome/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/click0/ytome/compare/v1.1...v1.1.1
 [1.1.0]: https://github.com/click0/ytome/compare/v1.0...v1.1
 [1.0.0]: https://github.com/click0/ytome/compare/v0.99.2...v1.0
 [0.99.2]: https://github.com/click0/ytome/compare/v0.99.1...v0.99.2

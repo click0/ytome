@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { useTempStorage, initTestDb, cleanup } from './helpers/temp-db';
+import { useTempStorage, initTestDb, cleanup, spendQuota } from './helpers/temp-db';
 
 const { tmp, storage } = useTempStorage('db');
 
@@ -256,29 +256,42 @@ describe('cache resolver', () => {
 });
 
 describe('quota', () => {
-  it('tracks units per operation, with batch multiplier', () => {
-    expect(quota.getQuotaStatus()).toMatchObject({ used: 0, remaining: 10_000, percent: 0, warning: false });
-    expect(quota.trackQuota('search.list', 'UCaaa')).toBe(100);
-    expect(quota.trackQuota('videos.list', undefined, 3)).toBe(3);
-    expect(quota.getQuotaStatus()).toMatchObject({ used: 103, remaining: 9_897, percent: 1 });
+  it('search.list is counted apart from the shared units', () => {
+    expect(quota.getQuotaStatus()).toMatchObject({ used: 0, remaining: 10_000, percent: 0, warning: false, search: { used: 0, remaining: 100 } });
+    quota.trackQuota('search.list', 'UCaaa');
+    quota.trackQuota('captions.list');
+    quota.trackQuota('videos.list');
+    expect(quota.getQuotaStatus()).toMatchObject({ used: 51, remaining: 9_949, percent: 1, search: { used: 1, remaining: 99, limit: 100 } });
     expect(quota.getQuotaBreakdown()).toEqual([
-      { operation: 'search.list', calls: 1, total_units: 100 },
-      { operation: 'videos.list', calls: 1, total_units: 3 },
+      { operation: 'captions.list', calls: 1, total_units: 50 },
+      { operation: 'search.list', calls: 1, total_units: 1 },
+      { operation: 'videos.list', calls: 1, total_units: 1 },
     ]);
-    expect(quota.getQuotaHistory(7)).toEqual([
-      { date: quota.quotaDay(), total_used: 103, percent: 1 },
-    ]);
+    expect(quota.getQuotaHistory(7)).toEqual([{ date: quota.quotaDay(), total_used: 51, percent: 1, searches: 1 }]);
   });
 
-  it('warning / critical thresholds and assertQuota', () => {
-    quota.trackQuota('search.list', undefined, 80); // +8000 → 8103
-    expect(quota.getQuotaStatus()).toMatchObject({ warning: true, critical: false });
-    expect(quota.canAfford('search.list', 18)).toBe(true);
-    expect(quota.canAfford('search.list', 19)).toBe(false);
-    quota.trackQuota('search.list', undefined, 18); // 9903
-    expect(quota.getQuotaStatus()).toMatchObject({ remaining: 97, critical: true });
+  it('searches logged by earlier versions as 100 units count as one call', () => {
+    const add = db().prepare("INSERT INTO quota_log (date, operation, units) VALUES (?, 'search.list', 100)");
+    for (let i = 0; i < 97; i++) add.run(quota.quotaDay());          // раніше це було 9 700 одиниць — «критично»
+    db().prepare('INSERT OR REPLACE INTO quota_daily (date, total_used) VALUES (?, 9751)').run(quota.quotaDay());
+    expect(quota.getQuotaStatus()).toMatchObject({ used: 51, critical: false, search: { used: 98, remaining: 2, critical: true } });
+    expect(quota.getQuotaBreakdown()[0]).toEqual({ operation: 'search.list', calls: 98, total_units: 98 });
+  });
+
+  it('each limit blocks only its own methods', async () => {
+    await spendQuota({ searches: 2 });
+    expect(quota.canAfford('search.list')).toBe(false);
+    expect(quota.canAfford('videos.list')).toBe(true);
+    expect(() => quota.assertQuota('search.list')).toThrow(/quota exceeded for today \(100\/100 search\.list calls used\)/);
+
+    db().exec('DELETE FROM quota_log');
+    await spendQuota({ units: 9951 });
+    expect(quota.getQuotaStatus()).toMatchObject({ warning: true, critical: true, remaining: 49 });
+    expect(quota.canAfford('captions.list')).toBe(false);            // коштує 50
     expect(() => quota.assertQuota('videos.list')).not.toThrow();
-    expect(() => quota.assertQuota('search.list')).toThrow(/quota exceeded.*requires 100 units/);
+    await spendQuota({ units: 49 });
+    expect(() => quota.assertQuota('videos.list')).toThrow(/10000\/10000 units used/);
+    expect(quota.canAfford('search.list')).toBe(true);
   });
 });
 
