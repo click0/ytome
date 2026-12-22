@@ -9,6 +9,7 @@ import { axiosProxyConfig, googleApiProxyConfig, selectProxy, buildAgent } from 
 import { downloadSubtitles, parseSrt, srtToText } from './ytdlp';
 import { parseChannelRef } from './ids';
 import { parseIsoDuration } from './duration';
+import { isShort } from './shorts';
 import { decodeEntities } from '../text';
 import { envInt } from '../env';
 import { getTranscriptCached, transcriptMatchesLanguage } from '../cache/resolver';
@@ -177,8 +178,12 @@ export async function getVideosByIds(
     const batch = videoIds.slice(i, i + 50);
     assertQuota('videos.list');
     const res = await yt.videos.list({
-      part: ['snippet', 'contentDetails', 'statistics'],
+      part: ['snippet', 'contentDetails', 'statistics', 'player'],
       id: batch,
+      // З ними API віддає player.embedWidth/embedHeight — єдиний спосіб дізнатись
+      // пропорції чужого відео. Вартість запиту та сама
+      maxWidth: 720,
+      maxHeight: 720,
     });
     trackQuota('videos.list', channelId);
     for (const v of res.data.items || []) if (v.id) details.set(v.id, v);
@@ -188,7 +193,13 @@ export async function getVideosByIds(
     const d = details.get(vid);
     if (!d) return [];
     const durationSec = parseIsoDuration(d.contentDetails?.duration);
-    const isShort = durationSec !== null && durationSec <= 60;
+    const short = isShort({
+      durationSec,
+      publishedAt: d.snippet?.publishedAt,
+      width:  Number(d.player?.embedWidth) || undefined,
+      height: Number(d.player?.embedHeight) || undefined,
+      text: `${d.snippet?.title ?? ''} ${d.snippet?.description ?? ''}`,
+    });
     const live = d.snippet?.liveBroadcastContent;
 
     return [{
@@ -198,7 +209,7 @@ export async function getVideosByIds(
       description:        d.snippet?.description ?? undefined,
       published_at:       d.snippet?.publishedAt || new Date().toISOString(),
       duration_sec:       durationSec ?? undefined,
-      type:               isShort ? 'short' : 'video',
+      type:               short ? 'short' : 'video',
       view_count:         parseInt(d.statistics?.viewCount || '0'),
       like_count:         parseInt(d.statistics?.likeCount || '0'),
       thumbnail_url:      (d.snippet?.thumbnails?.high?.url

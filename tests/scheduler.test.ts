@@ -214,3 +214,46 @@ describe('runAutoSummaries', () => {
     expect(init.getDb().prepare("SELECT COUNT(*) AS n FROM summaries WHERE status = 'ok'").get()).toEqual({ n: 0 });
   });
 });
+
+describe('recheckShorts (videos archived before the three-minute rule)', () => {
+  it('asks once per video, newest first, resumes after a failure and then never asks again', async () => {
+    const { recheckShorts } = await import('../src/scheduler/recheck-shorts');
+    const db = init.getDb();
+    db.exec("DELETE FROM quota_log; DELETE FROM quota_daily; DELETE FROM videos; DELETE FROM settings WHERE key = 'shorts_recheck_below'");
+    const { id } = channel('UCs');
+    const add = db.prepare("INSERT INTO videos (youtube_id, channel_id, title, published_at, duration_sec, type) VALUES (?, ?, 'T', '2026-01-01', ?, ?)");
+    for (let i = 1; i <= 60; i++) add.run(`s${i}`, id, i === 60 ? 45 : 120, i === 60 ? 'short' : 'video');
+    add.run('long', id, 900, 'video');
+    add.run('unknown', id, null, 'video');
+
+    const asked = () => net.getVideosByIds.mock.calls.map(([ids]) => ids);
+    const typeOf = (vid: string) => (db.prepare('SELECT type FROM videos WHERE youtube_id = ?').get(vid) as any).type;
+    // s60 виявився горизонтальним, решта — вертикальні; s59 видалено з YouTube
+    net.getVideosByIds
+      .mockImplementationOnce(async (ids: string[]) => ids.filter(x => x !== 's59').map(x => video(x, { type: x === 's60' ? 'video' : 'short' })))
+      .mockRejectedValueOnce(new Error('network down'));
+    expect(await recheckShorts()).toBe(49);
+    expect(asked().map(a => [a.length, a[0], a.at(-1)])).toEqual([[50, 's60', 's11'], [10, 's10', 's1']]);
+    expect([typeOf('s60'), typeOf('s59'), typeOf('s11'), typeOf('s10'), typeOf('long')]).toEqual(['video', 'video', 'short', 'video', 'video']);
+
+    net.getVideosByIds.mockReset().mockImplementationOnce(async (ids: string[]) => ids.map(x => video(x, { type: 'short' })));
+    expect(await recheckShorts()).toBe(10);
+    expect(asked().map(a => a.length)).toEqual([10]);
+
+    expect(await recheckShorts()).toBe(0);
+    expect(net.getVideosByIds).toHaveBeenCalledTimes(1);
+    db.exec('DELETE FROM videos');
+  });
+
+  it('waits when there is no quota left', async () => {
+    const { recheckShorts } = await import('../src/scheduler/recheck-shorts');
+    const db = init.getDb();
+    db.exec("DELETE FROM settings WHERE key = 'shorts_recheck_below'");
+    db.prepare("INSERT INTO videos (youtube_id, channel_id, title, published_at, duration_sec) VALUES ('q1', ?, 'T', '2026-01-01', 100)").run(channel('UCs').id);
+    quota.trackQuota('search.list', undefined, 100);
+    await recheckShorts();
+    expect(net.getVideosByIds).not.toHaveBeenCalled();
+    expect(db.prepare("SELECT 1 FROM settings WHERE key = 'shorts_recheck_below'").get()).toBeUndefined();
+    db.exec('DELETE FROM videos; DELETE FROM quota_log; DELETE FROM quota_daily');
+  });
+});

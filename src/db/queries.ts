@@ -95,6 +95,7 @@ export function upsertVideo(video: VideoInfo, channelDbId: number): number {
             @tags, @language)
     ON CONFLICT(youtube_id) DO UPDATE SET
       title       = excluded.title,
+      type        = excluded.type,
       view_count  = excluded.view_count,
       like_count  = excluded.like_count,
       updated_at  = CURRENT_TIMESTAMP
@@ -226,22 +227,50 @@ export function createGroup(name: string, visibility: 'private' | 'public' = 'pr
   return row.id;
 }
 
-export function addChannelToGroup(groupId: number, channelId: number) {
-  getDb().prepare('INSERT OR IGNORE INTO channel_group_members (group_id, channel_id) VALUES (?, ?)').run(groupId, channelId);
+/** Група за назвою, без урахування регістру (lower() у SQLite не знає кирилиці) */
+export function findGroupByName(name: string): any {
+  const wanted = name.trim().toLowerCase();
+  return getGroups().find(g => g.name.trim().toLowerCase() === wanted);
+}
+
+/** Група за назвою або ID; назва важливіша: група може називатись "2024" */
+export function findGroup(ref: string): any {
+  return findGroupByName(ref) ?? getGroups().find(g => String(g.id) === ref.trim());
+}
+
+/** false — канал уже в групі */
+export function addChannelToGroup(groupId: number, channelId: number): boolean {
+  return getDb().prepare('INSERT OR IGNORE INTO channel_group_members (group_id, channel_id) VALUES (?, ?)')
+    .run(groupId, channelId).changes > 0;
+}
+
+/** false — каналу в групі не було */
+export function removeChannelFromGroup(groupId: number, channelId: number): boolean {
+  return getDb().prepare('DELETE FROM channel_group_members WHERE group_id = ? AND channel_id = ?')
+    .run(groupId, channelId).changes > 0;
+}
+
+/** Видалити групу; канали лишаються в підписках */
+export function deleteGroup(groupId: number): void {
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare('DELETE FROM channel_group_members WHERE group_id = ?').run(groupId);
+    db.prepare('DELETE FROM channel_groups WHERE id = ?').run(groupId);
+  })();
+}
+
+/** Канали групи, на які є підписка (членство відписаного лишається — на випадок повернення) */
+export function getGroupChannels(groupId: number): any[] {
+  return getDb().prepare(`
+    SELECT c.* FROM channel_group_members m JOIN channels c ON c.id = m.channel_id
+    WHERE m.group_id = ? AND c.is_subscribed = 1 ORDER BY c.name
+  `).all(groupId) as any[];
 }
 
 export function getGroups() {
   return getDb().prepare('SELECT * FROM channel_groups ORDER BY name').all() as any[];
 }
 
-/** Членство каналів у групах (channel_id → назва групи) */
-export function getGroupMemberships(): Array<{ channel_id: number; group_name: string }> {
-  return getDb().prepare(`
-    SELECT m.channel_id, g.name AS group_name
-    FROM channel_group_members m JOIN channel_groups g ON g.id = m.group_id
-    ORDER BY g.name
-  `).all() as Array<{ channel_id: number; group_name: string }>;
-}
 
 // =============================================
 // ЛОГИРОВАНИЕ ПРОВЕРОК

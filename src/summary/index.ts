@@ -281,12 +281,20 @@ export interface DigestResult {
 }
 
 /** Markdown-дайджест нових відео з підсумками, згрупований за каналами */
-export function buildDigest(opts: { since: string; channelYoutubeId?: string }): DigestResult {
+export function buildDigest(opts: {
+  since: string;
+  channelYoutubeId?: string;
+  group?: { id: number; name: string };
+}): DigestResult {
   ensureSummarySchema();
   const params: unknown[] = [opts.since];
   let where = 'v.published_at > ?';
   if (!opts.channelYoutubeId) where += ' AND c.is_subscribed = 1';
   else { where += ' AND c.youtube_id = ?'; params.push(opts.channelYoutubeId); }
+  if (opts.group) {
+    where += ' AND c.id IN (SELECT channel_id FROM channel_group_members WHERE group_id = ?)';
+    params.push(opts.group.id);
+  }
 
   const rows = getDb().prepare(`
     SELECT v.youtube_id, v.title, v.published_at, v.duration_sec, c.name AS channel, c.id AS channel_db_id,
@@ -306,7 +314,7 @@ export function buildDigest(opts: { since: string; channelYoutubeId?: string }):
   }
 
   const date = new Date().toISOString().slice(0, 10);
-  const lines = [`# Дайджест ${date}`, '', `Нові відео з ${opts.since.slice(0, 10)}: ${rows.length}`, ''];
+  const lines = [`# Дайджест ${date}${opts.group ? ` — ${md(opts.group.name)}` : ''}`, '', `Нові відео з ${opts.since.slice(0, 10)}: ${rows.length}`, ''];
   for (const videos of byChannel.values()) {
     lines.push(`## ${md(videos[0].channel)}`, '');
     for (const v of videos) {
@@ -328,7 +336,8 @@ export function buildDigest(opts: { since: string; channelYoutubeId?: string }):
 
   const dir = path.join(STORAGE_PATH, 'exports', 'digests');
   fs.mkdirSync(dir, { recursive: true });
-  const suffix = opts.channelYoutubeId ? `-${opts.channelYoutubeId.replace(/[^\w-]/g, '_')}` : '';
+  const suffix = (opts.group ? `-group-${opts.group.id}` : '')
+    + (opts.channelYoutubeId ? `-${opts.channelYoutubeId.replace(/[^\w-]/g, '_')}` : '');
   const filePath = path.resolve(dir, `digest-${date}${suffix}.md`);
   fs.writeFileSync(filePath, markdown, 'utf-8');
 

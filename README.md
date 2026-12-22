@@ -228,13 +228,13 @@ Route AI requests through any OpenAI-compatible router via `AI_PROXY_URL` in `.e
 | Tool | Description |
 |------|-------------|
 | `subscribe` | Add a channel by `@handle` or channel ID. Params: `visibility`, `notes` |
-| `list_subscriptions` | List subscriptions. Filter: `all` / `private` / `public` |
+| `list_subscriptions` | List subscriptions. Filter: `all` / `private` / `public`, `group` |
 | `unsubscribe` | Remove a channel from subscriptions; its videos, transcripts and files stay in the archive |
 
 ### Feed
 | Tool | Description |
 |------|-------------|
-| `get_feed` | New videos/Shorts. Params: `since` ("12h","1d","1w","1m","1y" or an ISO date), `type` (video/short/all) |
+| `get_feed` | New videos/Shorts. Params: `since` ("12h","1d","1w","1m","1y" or an ISO date), `type` (video/short/all), `group` |
 | `mark_seen` | Mark a video as watched |
 | `sync` | Force-check for new videos |
 
@@ -263,7 +263,7 @@ Route AI requests through any OpenAI-compatible router via `AI_PROXY_URL` in `.e
 | `summarize_video` | TL;DR, key points and chapters with `[mm:ss]` links from the transcript; stored in the archive. `language`, `force` |
 | `summary_auto` | Turn automatic summaries on/off for a channel — the scheduler summarizes its new videos after each sync |
 | `summary_run` | Process the auto-summary queue now. `limit` |
-| `digest` | Markdown digest of new videos with summaries, grouped by channel (`storage/exports/digests/`). `since`, `channel` |
+| `digest` | Markdown digest of new videos with summaries, grouped by channel (`storage/exports/digests/`). `since`, `channel`, `group` |
 
 Summaries go through the AI balancer (`BALANCER_MODE`; local Ollama works), long videos are summarized in parts (map-reduce).
 The TL;DR also appears in `get_feed`, and the summary goes into the `.nfo` plot of the media library.
@@ -334,8 +334,9 @@ re-sent to a second provider.
 |------|-------------|
 | `export_opml` | Export to OPML (RSS-reader compatible) |
 | `export_json` | Export to JSON |
-| `import_opml` | Import from OPML file |
-| `create_group` / `list_groups` | Channel groups |
+| `import_opml` | Import from an OPML file (ytome, Feedly, Inoreader…); folders become groups |
+| `create_group` / `list_groups` / `delete_group` | Channel groups; deleting one keeps its channels |
+| `add_to_group` / `remove_from_group` | Put channels into a group or take them out. Params: `group` (name or ID), `channels` |
 | `quota_status` | YouTube API quota for today with history |
 
 > If a transcript can't be fetched, the error says why: `blocked` (YouTube rejects this IP —
@@ -408,6 +409,8 @@ re-sent to a second provider.
 "Subscribe to @veritasium privately. Note: physics and science"
 "What's new from my subscriptions this week?"
 "Show only Shorts from the last 3 days"
+"Put @veritasium and @3blue1brown into the Science group"
+"Digest of the Science group for the week"
 
 "Add this video to watch later, priority high"
 "Mark watch later item 42 as done"
