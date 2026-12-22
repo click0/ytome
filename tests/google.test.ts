@@ -233,7 +233,7 @@ describe('Sheets', () => {
 
   it('stats export keeps every breakdown row even with a single day of history', async () => {
     const { trackQuota } = await import('../src/db/quota');
-    trackQuota('search.list');
+    trackQuota('playlistItems.list');
     trackQuota('videos.list');
     trackQuota('commentThreads.list');
     g.sheets.spreadsheets.create.mockResolvedValueOnce({ data: { spreadsheetId: 'S3' } });
@@ -241,8 +241,8 @@ describe('Sheets', () => {
     await sheets.exportStatsToSheet({ days: 7 });
     const rows = written().slice(1);
     expect(rows).toHaveLength(3);
-    expect(rows[0]).toEqual([expect.any(String), 2, '0%', 1, '', 'commentThreads.list', 1, 1]);
-    expect(rows.map((r: any[]) => r[5])).toEqual(['commentThreads.list', 'search.list', 'videos.list']);
-    expect(rows[2].slice(0, 4)).toEqual(['', '', '', '']);
+    expect(rows[0]).toEqual([expect.any(String), 3, '0%', '', 'commentThreads.list', 1, 1]);
+    expect(rows.map((r: any[]) => r[4])).toEqual(['commentThreads.list', 'playlistItems.list', 'videos.list']);
+    expect(rows[2].slice(0, 3)).toEqual(['', '', '']);
   });
 });

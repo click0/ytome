@@ -22,12 +22,21 @@ export function releaseLease(name: string, token: string): void {
     .run(`lease:${name}`, token);
 }
 
-/** fn під орендою; null — інший запуск ще працює */
-export async function withLease<T>(name: string, ttlSec: number, fn: () => Promise<T>): Promise<T | null> {
+/**
+ * fn під орендою; null — інший запуск ще працює. Робота, що може тривати довше за
+ * ttlSec, викликає renew() на кожному кроці: зависла робота оренду не продовжить.
+ */
+export async function withLease<T>(
+  name: string, ttlSec: number, fn: (renew: () => void) => Promise<T>,
+): Promise<T | null> {
   const token = tryAcquireLease(name, ttlSec);
   if (!token) return null;
+  const renew = () => {
+    getDb().prepare(`UPDATE settings SET value = ? WHERE key = ? AND json_extract(value, '$.token') = ?`)
+      .run(JSON.stringify({ token, until: Date.now() + ttlSec * 1000 }), `lease:${name}`, token);
+  };
   try {
-    return await fn();
+    return await fn(renew);
   } finally {
     releaseLease(name, token);
   }

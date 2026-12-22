@@ -124,41 +124,48 @@ export async function getChannelInfo(channelIdOrHandle: string): Promise<Channel
 }
 
 // =============================================
-// Получение видео канала (с пагинацией)
+// Відео каналу
 // =============================================
 
-export async function getChannelVideos(
+/**
+ * Останні завантаження каналу, від нових до старих. Шлях із документації: channels.list
+ * називає плейлист завантажень, playlistItems.list віддає його — 1 од. квоти за 50 відео.
+ * Не search.list: у того 100 викликів на день на всі канали разом.
+ */
+export async function getChannelUploads(
   channelId: string,
-  options: {
-    maxResults?: number;
-    publishedAfter?: string;  // ISO 8601
-    pageToken?: string;
-    apiKey?: string;          // власний ключ профілю
-  } = {}
-): Promise<{ videos: VideoInfo[]; nextPageToken?: string }> {
+  limit: number,
+  apiKey?: string,          // власний ключ профілю
+): Promise<Array<{ video_id: string; published_at?: string }>> {
+  const yt = await getYoutube(apiKey);
 
-  const { maxResults = 50, publishedAfter, pageToken } = options;
-  const yt = await getYoutube(options.apiKey);
+  assertQuota('channels.list');
+  const channels = await yt.channels.list({ part: ['contentDetails'], id: [channelId] });
+  trackQuota('channels.list', channelId);
+  const channel = channels.data.items?.[0];
+  if (!channel) throw new Error('channel not found on YouTube — it may be deleted or terminated');
+  const playlistId = channel.contentDetails?.relatedPlaylists?.uploads;
 
-  assertQuota('search.list');
-  const searchRes = await yt.search.list({
-    part: ['id', 'snippet'],
-    channelId,
-    type: ['video'],
-    order: 'date',
-    maxResults: Math.min(maxResults, 50),
-    publishedAfter,
-    pageToken,
-  });
+  const uploads = new Map<string, { video_id: string; published_at?: string }>();
+  let pageToken: string | undefined;
+  // Рахуємо запитані, а не отримані: через одне приховане відео не просимо ще одну сторінку
+  for (let left = limit; playlistId && left > 0; left -= 50) {
+    assertQuota('playlistItems.list');
+    const page = await yt.playlistItems.list({
+      part: ['contentDetails'], playlistId, maxResults: Math.min(50, left), pageToken,
+    }).catch((e: any) => {
+      if (e?.response?.status === 404) return null;   // канал ще не має жодного відео
+      throw e;
+    });
+    trackQuota('playlistItems.list', channelId);
 
-  trackQuota('search.list', channelId);
-  const videoIds = (searchRes.data.items || [])
-    .map(i => i.id?.videoId).filter(Boolean) as string[];
-
-  return {
-    videos: await getVideosByIds(videoIds, channelId, options.apiKey),
-    nextPageToken: searchRes.data.nextPageToken ?? undefined,
-  };
+    for (const { contentDetails: d } of page?.data.items ?? []) {
+      if (d?.videoId) uploads.set(d.videoId, { video_id: d.videoId, published_at: d.videoPublishedAt ?? undefined });
+    }
+    pageToken = page?.data.nextPageToken ?? undefined;
+    if (!pageToken) break;
+  }
+  return [...uploads.values()];
 }
 
 /**

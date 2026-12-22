@@ -1,5 +1,5 @@
 /**
- * Планувальник: перша синхронізація через search.list, далі RSS, відкладені
+ * Планувальник: перша синхронізація з плейлиста завантажень, далі RSS, відкладені
  * стріми, фільтри, мініатюри, профілі, квота, журнал перевірок.
  * YouTube API та RSS підмінено, БД справжня.
  */
@@ -7,14 +7,14 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach, o
 import { useTempStorage, initTestDb, cleanup, spendQuota } from './helpers/temp-db';
 
 const net = vi.hoisted(() => ({
-  getChannelVideos: vi.fn(),
+  getChannelUploads: vi.fn(),
   getVideosByIds: vi.fn(),
   downloadThumbnail: vi.fn(),
   fetchChannelFeed: vi.fn(),
 }));
 
 vi.mock('../src/youtube/api', () => ({
-  getChannelVideos: net.getChannelVideos,
+  getChannelUploads: net.getChannelUploads,
   getVideosByIds: net.getVideosByIds,
   downloadThumbnail: net.downloadThumbnail,
 }));
@@ -32,6 +32,7 @@ const video = (id: string, extra: Record<string, unknown> = {}) => ({
   published_at: '2026-10-01T00:00:00Z', type: 'video', thumbnail_url: `https://i/${id}.jpg`,
   live_status: 'none', ...extra,
 });
+const uploads = (...ids: string[]) => ids.map(video_id => ({ video_id, published_at: '2026-10-01T00:00:00Z' }));
 const channel = (id: string) => q.getChannel(id);
 const lastLog = () => init.getDb().prepare('SELECT * FROM check_log ORDER BY id DESC LIMIT 1').get() as any;
 
@@ -51,16 +52,18 @@ beforeEach(() => {
 });
 
 describe('checkChannel', () => {
-  it('first sync uses search.list, saves videos with thumbnails, defers live streams, applies filters', async () => {
+  it('first sync reads the uploads playlist, saves videos with thumbnails, defers live streams, applies filters', async () => {
     const { addFilterRule } = await import('../src/filters/index');
     const rule = addFilterRule({ type: 'blacklist', scope: 'description', value: 'casino' });
-    net.getChannelVideos.mockResolvedValueOnce({ videos: [
+    net.getChannelUploads.mockResolvedValueOnce(uploads('v1', 'live1', 'spam1', 'nothumb'));
+    net.getVideosByIds.mockResolvedValueOnce([
       video('v1'), video('live1', { live_status: 'live' }), video('spam1', { description: 'Casino promo' }),
       video('nothumb', { thumbnail_url: undefined }),
-    ] });
+    ]);
 
     expect(await s.checkChannel(channel('UCs'))).toBe(2);
-    expect(net.getChannelVideos).toHaveBeenCalledWith('UCs', { publishedAfter: undefined, maxResults: 50, apiKey: undefined });
+    expect(net.getChannelUploads).toHaveBeenCalledWith('UCs', 50, undefined);
+    expect(net.getVideosByIds).toHaveBeenCalledWith(['v1', 'live1', 'spam1', 'nothumb'], 'UCs', undefined);
     expect(net.fetchChannelFeed).not.toHaveBeenCalled();
     expect(q.getKnownVideoIds(['v1', 'live1', 'spam1', 'nothumb'])).toEqual(new Set(['v1', 'nothumb']));
     expect(net.downloadThumbnail).toHaveBeenCalledTimes(1);
@@ -73,30 +76,30 @@ describe('checkChannel', () => {
     removeFilterRule(rule.id);
   });
 
-  it('INITIAL_FETCH_LIMIT pages through the first sync, but stops when quota or videos run out', async () => {
-    process.env.INITIAL_FETCH_LIMIT = '120';
-    onTestFinished(() => {
-      delete process.env.INITIAL_FETCH_LIMIT;
-      init.getDb().prepare("DELETE FROM videos WHERE youtube_id LIKE 'pg%'").run();
-    });
+  it('INITIAL_FETCH_LIMIT is the depth of the first sync only', async () => {
+    onTestFinished(() => { delete process.env.INITIAL_FETCH_LIMIT; });
     const fresh = { ...channel('UCs'), last_checked_at: null };
-    const requested = () => net.getChannelVideos.mock.calls.map(([, o]) => [o.maxResults, o.pageToken]);
+    const depth = async (value: string, ch: any) => {
+      process.env.INITIAL_FETCH_LIMIT = value;
+      net.getChannelUploads.mockReset().mockResolvedValueOnce([]);
+      net.getVideosByIds.mockResolvedValueOnce([]);
+      net.fetchChannelFeed.mockRejectedValueOnce(new Error('timeout'));
+      await s.checkChannel(ch);
+      return net.getChannelUploads.mock.calls[0][1];
+    };
+    expect(await depth('120', fresh)).toBe(120);
+    expect(await depth('500', fresh)).toBe(500);
+    expect(await depth('50 відео', fresh)).toBe(50);              // не число → типове
+    expect(await depth('120', channel('UCs'))).toBe(50);          // RSS не відповів
+  });
 
-    net.getChannelVideos
-      .mockResolvedValueOnce({ videos: [video('pg1')], nextPageToken: 'A' })
-      .mockResolvedValueOnce({ videos: [video('pg2')], nextPageToken: 'B' })
-      .mockResolvedValueOnce({ videos: [video('pg3')], nextPageToken: 'C' });
-    expect(await s.checkChannel(fresh)).toBe(3);
-    expect(requested()).toEqual([[50, undefined], [50, 'A'], [20, 'B']]);
-
-    net.getChannelVideos.mockReset().mockResolvedValueOnce({ videos: [video('pg4')] });   // сторінок більше немає
-    expect(await s.checkChannel(fresh)).toBe(1);
-    expect(net.getChannelVideos).toHaveBeenCalledTimes(1);
-
-    process.env.INITIAL_FETCH_LIMIT = '50 відео';                                         // не число → 50
-    net.getChannelVideos.mockReset().mockResolvedValueOnce({ videos: [], nextPageToken: 'A' });
-    await s.checkChannel(fresh);
-    expect(requested()).toEqual([[50, undefined]]);
+  it('a first sync cut short by the quota is not marked as done', async () => {
+    q.addChannel({ youtube_id: 'UCcut', name: 'Cut' } as any);
+    net.getChannelUploads.mockRejectedValueOnce(new Error('YouTube API quota exceeded for today'));
+    expect(await s.checkChannel(channel('UCcut'))).toBe(0);
+    expect(lastLog()).toMatchObject({ status: 'quota_exceeded' });
+    expect(channel('UCcut').last_checked_at).toBeNull();
+    init.getDb().exec("DELETE FROM check_log WHERE status = 'quota_exceeded'; DELETE FROM channels WHERE youtube_id = 'UCcut'");
   });
 
   it('later syncs read the RSS feed and fetch details only for unknown ids', async () => {
@@ -107,26 +110,34 @@ describe('checkChannel', () => {
 
     expect(await s.checkChannel(channel('UCs'))).toBe(2);
     expect(net.getVideosByIds).toHaveBeenCalledWith(['v2', 'live1'], 'UCs', undefined);
-    expect(net.getChannelVideos).not.toHaveBeenCalled();
+    expect(net.getChannelUploads).not.toHaveBeenCalled();
   });
 
-  it('falls back to search.list with publishedAfter = last check (UTC) when RSS fails', async () => {
+  it('without RSS takes what is new since the last check (UTC) or was skipped above a saved video', async () => {
     // Зсув часового поясу проявляється лише поза UTC — CI працює в UTC
     const tz = process.env.TZ;
     process.env.TZ = 'America/New_York';
     onTestFinished(() => { process.env.TZ = tz; if (tz === undefined) delete process.env.TZ; });
     init.getDb().prepare("UPDATE channels SET last_checked_at = '2026-10-05 10:00:00' WHERE youtube_id = 'UCs'").run();
-    net.fetchChannelFeed.mockRejectedValueOnce(new Error('404'));
-    net.getChannelVideos.mockResolvedValueOnce({ videos: [] });
+    net.fetchChannelFeed.mockRejectedValueOnce(new Error('timeout'));
+    net.getVideosByIds.mockResolvedValueOnce([]);
+    net.getChannelUploads.mockResolvedValueOnce([
+      { video_id: 'fresh', published_at: '2026-10-05T10:00:01Z' },
+      { video_id: 'private' },
+      { video_id: 'v2', published_at: '2026-10-05T09:59:00Z' },        // уже в архіві
+      { video_id: 'stream', published_at: '2026-10-05T09:00:00Z' },    // минулого разу ще йшов
+      { video_id: 'v1', published_at: '2026-10-01T00:00:00Z' },        // уже в архіві
+      { video_id: 'before', published_at: '2026-09-01T00:00:00Z' },    // глибше за першу синхронізацію
+    ]);
 
     expect(await s.checkChannel(channel('UCs'))).toBe(0);
-    expect(net.getChannelVideos.mock.calls[0][1].publishedAfter).toBe('2026-10-05T10:00:00.000Z');
+    expect(net.getVideosByIds).toHaveBeenCalledWith(['fresh', 'private', 'stream'], 'UCs', undefined);
   });
 
-  it('a feed that returns 404 (deleted channel) does not fall back to search.list every run', async () => {
+  it('a feed that returns 404 (deleted channel) does not fall back to the API every run', async () => {
     net.fetchChannelFeed.mockRejectedValueOnce(Object.assign(new Error('404'), { response: { status: 404 } }));
     expect(await s.checkChannel(channel('UCs'))).toBe(0);
-    expect(net.getChannelVideos).not.toHaveBeenCalled();
+    expect(net.getChannelUploads).not.toHaveBeenCalled();
     expect(lastLog()).toMatchObject({ status: 'error', error_message: expect.stringMatching(/404/) });
   });
 
@@ -148,7 +159,7 @@ describe('checkChannel', () => {
     net.getVideosByIds.mockRejectedValueOnce(new Error('YouTube API quota exceeded for today'));
     expect(await s.checkChannel(channel('UCs'))).toBe(0);
     expect(lastLog()).toMatchObject({ status: 'quota_exceeded' });
-    expect(net.getChannelVideos).not.toHaveBeenCalled(); // без дорогого фолбеку на search.list
+    expect(net.getChannelUploads).not.toHaveBeenCalled(); // без фолбеку: той самий API, та сама квота
 
     net.fetchChannelFeed.mockResolvedValueOnce([{ video_id: 'v9' }]);
     net.getVideosByIds.mockRejectedValueOnce(new Error('socket hang up'));
@@ -174,38 +185,36 @@ describe('checkAllChannels', () => {
     q.addChannel({ youtube_id: 'UCnew', name: 'Fresh' } as any);
     net.fetchChannelFeed.mockResolvedValue([]);
     net.getVideosByIds.mockResolvedValue([]);
-    net.getChannelVideos.mockResolvedValue({ videos: [] });
+    net.getChannelUploads.mockResolvedValue([]);
     await runAll();
     expect(net.fetchChannelFeed).toHaveBeenCalledWith('UCs');   // вже синхронізований → RSS
-    expect(net.getChannelVideos.mock.calls.map(c => c[0])).toEqual(['UCnew']); // новий → search
+    expect(net.getChannelUploads.mock.calls.map(c => c[0])).toEqual(['UCnew']); // новий → плейлист завантажень
   });
 
   it('skips the run at critical quota', async () => {
-    await spendQuota({ units: 9600 });
+    await spendQuota(9600);
     await runAll();
     expect(net.fetchChannelFeed).not.toHaveBeenCalled();
-    expect(net.getChannelVideos).not.toHaveBeenCalled();
+    expect(net.getChannelUploads).not.toHaveBeenCalled();
   });
 
-  it('100 searches used up: new channels wait, the rest are still checked', async () => {
-    q.addChannel({ youtube_id: 'UCa', name: 'A new one' } as any);      // обидва за абеткою перед UCs
-    q.addChannel({ youtube_id: 'UCb', name: 'B new one' } as any);
-    await spendQuota({ searches: 99 });
+  it('a hundred and fifty new channels are all synced in one run', async () => {
+    const db = init.getDb();
+    for (let i = 0; i < 150; i++) q.addChannel({ youtube_id: `UCmany${i}`, name: `Many ${i}` } as any);
     net.fetchChannelFeed.mockResolvedValue([]);
     net.getVideosByIds.mockResolvedValue([]);
-    net.getChannelVideos.mockImplementation(async () => { quota.trackQuota('search.list'); return { videos: [] }; });
+    net.getChannelUploads.mockImplementation(async () => { await spendQuota(3); return []; });
     await runAll();
-    expect(net.getChannelVideos.mock.calls.map(c => c[0])).toEqual(['UCa']);
-    expect(net.fetchChannelFeed.mock.calls.map(c => c[0])).toContain('UCs');
-    expect(channel('UCb').last_checked_at).toBeNull();                  // наступного дня — знову перша синхронізація
-    init.getDb().exec("DELETE FROM check_log WHERE channel_id IN (SELECT id FROM channels WHERE youtube_id IN ('UCa', 'UCb')); DELETE FROM channels WHERE youtube_id IN ('UCa', 'UCb')");
+    expect(net.getChannelUploads.mock.calls.filter(([id]) => id.startsWith('UCmany'))).toHaveLength(150);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM channels WHERE last_checked_at IS NULL").get()).toEqual({ n: 0 });
+    db.exec("DELETE FROM check_log WHERE channel_id IN (SELECT id FROM channels WHERE youtube_id LIKE 'UCmany%'); DELETE FROM channels WHERE youtube_id LIKE 'UCmany%'");
   });
 
-  it('stops when the shared quota runs out mid-run', async () => {
+  it('stops when the quota runs out mid-run', async () => {
     q.addChannel({ youtube_id: 'UCz', name: 'Z' } as any);
     init.getDb().exec("UPDATE channels SET last_checked_at = CURRENT_TIMESTAMP");
-    await spendQuota({ units: 9400 });
-    net.fetchChannelFeed.mockImplementation(async () => { await spendQuota({ units: 600 }); return []; });
+    await spendQuota(9400);
+    net.fetchChannelFeed.mockImplementation(async () => { await spendQuota(600); return []; });
     net.getVideosByIds.mockResolvedValue([]);
     await runAll();
     expect(net.fetchChannelFeed).toHaveBeenCalledTimes(1);
@@ -266,7 +275,7 @@ describe('recheckShorts (videos archived before the three-minute rule)', () => {
     const db = init.getDb();
     db.exec("DELETE FROM settings WHERE key = 'shorts_recheck_below'");
     db.prepare("INSERT INTO videos (youtube_id, channel_id, title, published_at, duration_sec) VALUES ('q1', ?, 'T', '2026-01-01', 100)").run(channel('UCs').id);
-    await spendQuota({ units: 10_000 });
+    await spendQuota(10_000);
     await recheckShorts();
     expect(net.getVideosByIds).not.toHaveBeenCalled();
     expect(db.prepare("SELECT 1 FROM settings WHERE key = 'shorts_recheck_below'").get()).toBeUndefined();

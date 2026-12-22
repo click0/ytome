@@ -128,18 +128,10 @@ describe('doctor', () => {
   });
 
   it('quota near the limit', async () => {
-    const { getDb } = init;
-    await spendQuota({ units: 8500 });
+    await spendQuota(8500);
     expect(byArea(await d.runDoctor(), 'quota').status).toBe('warn');
-    await spendQuota({ units: 1100 });
-    expect(byArea(await d.runDoctor(), 'quota').status).toBe('error');
-
-    // пошук скінчився — синхронізація працює, чекають лише нові канали
-    getDb().exec('DELETE FROM quota_log');
-    await spendQuota({ searches: 80 });
-    expect(byArea(await d.runDoctor(), 'quota')).toMatchObject({ status: 'warn', message: expect.stringMatching(/0\/10000 \(0%\), пошук 80\/100$/) });
-    await spendQuota({ searches: 20 });
-    expect(byArea(await d.runDoctor(), 'quota')).toMatchObject({ status: 'warn', message: expect.stringMatching(/нові канали/) });
+    await spendQuota(1100);
+    expect(byArea(await d.runDoctor(), 'quota')).toMatchObject({ status: 'error', fix: expect.stringMatching(/тихоокеанським/) });
     init.getDb().exec('DELETE FROM quota_log;');
   });
 
