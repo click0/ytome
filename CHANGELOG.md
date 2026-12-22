@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-22
+
 ### Changed
 - `quota_status` показує виклики `search.list` окремо (`today.search`, `history[].searches`);
   в експорті статистики в Sheets з'явилась колонка Searches
@@ -331,7 +333,8 @@
 
 - Перший публічний реліз
 
-[Unreleased]: https://github.com/click0/ytome/compare/v1.1...HEAD
+[Unreleased]: https://github.com/click0/ytome/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/click0/ytome/compare/v1.1...v1.1.1
 [1.1.0]: https://github.com/click0/ytome/compare/v1.0...v1.1
 [1.0.0]: https://github.com/click0/ytome/compare/v0.99.2...v1.0
 [0.99.2]: https://github.com/click0/ytome/compare/v0.99.1...v0.99.2
