@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-22
+
 ### Added
 - Групи каналів працюють: раніше групу можна було створити, але не додати до неї канал
   - `add_to_group`, `remove_from_group`, `delete_group` — за назвою групи або ID
@@ -318,7 +320,8 @@
 
 - Перший публічний реліз
 
-[Unreleased]: https://github.com/click0/ytome/compare/v1.0...HEAD
+[Unreleased]: https://github.com/click0/ytome/compare/v1.1...HEAD
+[1.1.0]: https://github.com/click0/ytome/compare/v1.0...v1.1
 [1.0.0]: https://github.com/click0/ytome/compare/v0.99.2...v1.0
 [0.99.2]: https://github.com/click0/ytome/compare/v0.99.1...v0.99.2
 [0.99.1]: https://github.com/click0/ytome/compare/v0.99...v0.99.1
