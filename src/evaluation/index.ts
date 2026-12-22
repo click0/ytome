@@ -82,9 +82,9 @@ const MEDIUM_VOLATILITY_KEYWORDS = [
   'machine learning', 'deep learning', 'neural',
 ];
 
-/** Індикатори свіжості у назві/описі */
+/** Індикатори свіжості у назві/описі; поточний і минулий рік додаються під час оцінки */
 const FRESHNESS_SIGNALS = [
-  '2025', '2026', 'latest', 'new', 'updated', 'v2', 'v3',
+  'latest', 'new', 'updated', 'v2', 'v3',
   'оновлений', 'новий', 'свіжий',
 ];
 
@@ -104,6 +104,16 @@ const QUALITY_SIGNALS_NEGATIVE = [
 // Детерміновані scorer-и (без AI)
 // =============================================
 
+/**
+ * Слово цілком, а не підрядок: "rag" не в "storage", "aws" не в "laws", "react" не
+ * в "reaction". Латиниця — з множиною (LLMs), кирилиця — з будь-яким закінченням.
+ */
+function hasWord(text: string, word: string): boolean {
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tail = /[а-яіїєґ]$/i.test(word) ? '' : '(?:e?s)?(?![\\p{L}\\p{N}])';
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}${tail}`, 'iu').test(text);
+}
+
 /** Підрахунок віку відео в днях */
 function calcAgeDays(publishedAt: string): number {
   const ms = Date.now() - new Date(publishedAt).getTime();
@@ -115,8 +125,8 @@ function detectVolatility(input: VideoEvalInput): VolatilityClass {
   const text = [input.title, input.description, ...(input.tags || [])]
     .join(' ').toLowerCase();
 
-  if (HIGH_VOLATILITY_KEYWORDS.some(kw => text.includes(kw)))   return 'high';
-  if (MEDIUM_VOLATILITY_KEYWORDS.some(kw => text.includes(kw))) return 'medium';
+  if (HIGH_VOLATILITY_KEYWORDS.some(kw => hasWord(text, kw)))   return 'high';
+  if (MEDIUM_VOLATILITY_KEYWORDS.some(kw => hasWord(text, kw))) return 'medium';
   return 'low';
 }
 
@@ -170,10 +180,10 @@ function scoreQuality(input: VideoEvalInput): number {
   else if (input.caption_type === 'auto') score += 3;
 
   // Позитивні сигнали в назві (0–4)
-  if (QUALITY_SIGNALS_POSITIVE.some(s => text.includes(s))) score += 4;
+  if (QUALITY_SIGNALS_POSITIVE.some(s => hasWord(text, s))) score += 4;
 
   // Негативні сигнали (штраф)
-  if (QUALITY_SIGNALS_NEGATIVE.some(s => text.includes(s))) score -= 6;
+  if (QUALITY_SIGNALS_NEGATIVE.some(s => hasWord(text, s))) score -= 6;
 
   // Тривалість (0–2): занадто короткі відео (<2хв) — штраф
   if (input.duration_sec && input.duration_sec < 120) score -= 4;
@@ -230,7 +240,8 @@ async function scoreTechCurrencyAI(input: VideoEvalInput): Promise<number> {
   // TODO: розширити за ТЗ (порівняння з датами релізів фреймворків)
   // Проста задача — використовуємо дешевий провайдер
   const text = [input.title, input.description || ''].join(' ').toLowerCase();
-  const hits  = FRESHNESS_SIGNALS.filter(s => text.includes(s)).length;
+  const year  = new Date().getFullYear();
+  const hits  = [...FRESHNESS_SIGNALS, String(year), String(year - 1)].filter(s => hasWord(text, s)).length;
   const baseScore = Math.min(20, hits * 5);
 
   // AI уточнює якщо базовий скор неоднозначний
@@ -290,7 +301,8 @@ Tags: ${(input.tags || []).join(', ')}
 Description: ${(input.description || '').slice(0, 200)}`,
     maxTokens: 80,
   });
-  return result?.topics ?? input.tags?.slice(0, 5);
+  const topics = Array.isArray(result?.topics) ? result.topics.filter(t => typeof t === 'string' && t.trim()) : [];
+  return topics.length ? topics.slice(0, 5) : input.tags?.slice(0, 5);
 }
 
 /**
@@ -309,7 +321,7 @@ async function detectAIAudience(input: VideoEvalInput): Promise<string | undefin
 Description: ${(input.description || '').slice(0, 200)}`,
     maxTokens: 60,
   });
-  return result?.audience;
+  return typeof result?.audience === 'string' ? result.audience : undefined;
 }
 
 // =============================================

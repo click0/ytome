@@ -1,17 +1,10 @@
 import fs from 'fs';
 import path from 'path';
 import { getChannels, getGroups, getGroupMemberships } from '../db/queries';
+import { decodeEntities, escapeXmlAttr } from '../text';
 
 const STORAGE_PATH = process.env.STORAGE_PATH || './storage';
 const EXPORTS_DIR  = path.join(STORAGE_PATH, 'exports');
-
-function escapeXml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-function unescapeXml(s: string): string {
-  return s.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-}
 
 function ensureExportsDir() {
   if (!fs.existsSync(EXPORTS_DIR)) fs.mkdirSync(EXPORTS_DIR, { recursive: true });
@@ -52,10 +45,10 @@ export function exportOPML(options: {
   function channelOutline(ch: any): string {
     const rssUrl  = `https://www.youtube.com/feeds/videos.xml?channel_id=${ch.youtube_id}`;
     const htmlUrl = ch.handle
-      ? `https://www.youtube.com/@${ch.handle.replace('@', '')}`
+      ? `https://www.youtube.com/@${encodeURIComponent(ch.handle.replace('@', ''))}`
       : `https://www.youtube.com/channel/${ch.youtube_id}`;
 
-    const escapedName = escapeXml(ch.name);
+    const escapedName = escapeXmlAttr(ch.name);
 
     return [
       `    <outline`,
@@ -66,8 +59,8 @@ export function exportOPML(options: {
       `      htmlUrl="${htmlUrl}"`,
       `      visibility="${ch.visibility}"`,
       `      youtubeId="${ch.youtube_id}"`,
-      ch.handle ? `      handle="${ch.handle}"` : '',
-      ch.notes  ? `      notes="${escapeXml(ch.notes)}"` : '',
+      ch.handle ? `      handle="${escapeXmlAttr(ch.handle)}"` : '',
+      ch.notes  ? `      notes="${escapeXmlAttr(ch.notes)}"` : '',
       `    />`,
     ].filter(Boolean).join('\n');
   }
@@ -85,7 +78,7 @@ export function exportOPML(options: {
         if (members.length === 0) return '';
         members.forEach((ch: any) => groupedChannelIds.add(ch.id));
         return [
-          `  <outline text="${escapeXml(g.name)}" title="${escapeXml(g.name)}">`,
+          `  <outline text="${escapeXmlAttr(g.name)}" title="${escapeXmlAttr(g.name)}">`,
           ...members.map(channelOutline),
           `  </outline>`,
         ].join('\n');
@@ -170,6 +163,24 @@ export function exportJSON(options: {
 // Import from OPML (обратная совместимость)
 // =============================================
 
+/** Атрибути тегу, що починається з позиції from: подвійні чи одинарні лапки, ">" у значенні дозволено */
+function readAttributes(xml: string, from: number): { attrs: Map<string, string>; end: number } {
+  const attr = /\s+([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
+  attr.lastIndex = from;
+  const attrs = new Map<string, string>();
+  let end = from;
+  for (let m = attr.exec(xml); m; m = attr.exec(xml)) {
+    attrs.set(m[1].toLowerCase(), decodeEntities(m[2] ?? m[3]));
+    end = attr.lastIndex;
+  }
+  return { attrs, end };
+}
+
+/**
+ * Канали з OPML: власний експорт ytome (youtubeId) і файли RSS-читачів (Feedly,
+ * Inoreader, NewsBlur) — у них ID каналу лише в адресі фіду. Канал із кількох
+ * груп — один раз: кожен зайвий коштував би одиницю квоти при імпорті.
+ */
 export function parseOPML(content: string): Array<{
   youtube_id: string;
   handle?: string;
@@ -177,27 +188,28 @@ export function parseOPML(content: string): Array<{
   visibility?: 'public' | 'private';
   notes?: string;
 }> {
-  const results: any[] = [];
-  const regex = /<outline[^>]+youtubeId="([^"]+)"[^>]*>/g;
-  let match;
+  const results = new Map<string, ReturnType<typeof parseOPML>[number]>();
+  const tag = /<outline(?=\s)/gi;
 
-  while ((match = regex.exec(content)) !== null) {
-    const tag = match[0];
+  while (tag.exec(content) !== null) {
+    const { attrs, end } = readAttributes(content, tag.lastIndex);
+    tag.lastIndex = Math.max(end, tag.lastIndex);
 
-    const get = (attr: string) => {
-      const m = new RegExp(`\\b${attr}="([^"]*)"`).exec(tag);
-      return m ? unescapeXml(m[1]) : undefined;
-    };
+    const id = attrs.get('youtubeid')
+      || attrs.get('xmlurl')?.match(/[?&]channel_id=(UC[\w-]{22})(?![\w-])/)?.[1]
+      || attrs.get('htmlurl')?.match(/youtube\.com\/channel\/(UC[\w-]{22})(?![\w-])/)?.[1];
+    if (!id || results.has(id)) continue;
 
-    results.push({
-      youtube_id: get('youtubeId')!,
-      handle:     get('handle'),
-      name:       get('text') || get('title') || 'Unknown',
+    const visibility = attrs.get('visibility');
+    results.set(id, {
+      youtube_id: id,
+      handle:     attrs.get('handle'),
+      name:       attrs.get('text') || attrs.get('title') || 'Unknown',
       // без атрибута — undefined: тоді import_opml застосує default_visibility
-      visibility: (['public', 'private'].includes(get('visibility') || '') ? get('visibility') : undefined) as any,
-      notes:      get('notes'),
+      visibility: visibility === 'public' || visibility === 'private' ? visibility : undefined,
+      notes:      attrs.get('notes') || undefined,
     });
   }
 
-  return results;
+  return [...results.values()];
 }

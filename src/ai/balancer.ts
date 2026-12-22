@@ -17,6 +17,7 @@ import { askProvider, loadProviderConfigs, ProviderName } from './providers';
 import { getDb } from '../db/init';
 import { createLogger } from '../logger';
 import { redactCredentials } from '../redact';
+import { parseJsonReply } from './json';
 
 const log = createLogger('ai');
 
@@ -378,9 +379,8 @@ export async function ask(req: AIRequest): Promise<AIResponse> {
 
 export async function askJSON<T>(req: AIRequest): Promise<T | null> {
   try {
-    const res   = await ask({ ...req, json: true });
-    const clean = res.text.replace(/```json|```/g, '').trim();
-    return JSON.parse(clean) as T;
+    const res = await ask({ ...req, json: true });
+    return parseJsonReply(res.text) as T;
   } catch { return null; }
 }
 

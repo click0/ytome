@@ -29,6 +29,7 @@ export async function initTestDb() {
   (await import('../../src/db/migrate-005')).migrate005();
   (await import('../../src/db/migrate-006')).migrate006();
   (await import('../../src/db/migrate-007')).migrate007();
+  (await import('../../src/db/migrate-008')).migrate008();
   return init;
 }
 

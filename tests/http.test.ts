@@ -111,6 +111,11 @@ describe('configuration', () => {
     const cfg = srv.configFromEnv({ MCP_HOST: '0.0.0.0', MCP_API_KEY: 'k', MCP_MAX_SESSIONS: '3', MCP_ALLOWED_HOSTS: 'NAS.local, x' });
     expect(cfg).toMatchObject({ host: '0.0.0.0', apiKey: 'k', maxSessions: 3, allowedHosts: ['nas.local', 'x'], port: 3000 });
   });
+
+  it('a value that is not a number falls back to the default instead of switching the limit off', () => {
+    const cfg = srv.configFromEnv({ RATE_LIMIT_MAX: 'sixty', RATE_LIMIT_WINDOW_MS: '-5', MCP_MAX_SESSIONS: '20 max', MCP_HTTP_PORT: '99999' });
+    expect(cfg).toMatchObject({ rateMax: 60, rateWindowMs: 60_000, maxSessions: 20, port: 3000 });
+  });
 });
 
 describe('SSE session', () => {

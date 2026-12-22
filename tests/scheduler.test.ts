@@ -73,6 +73,32 @@ describe('checkChannel', () => {
     removeFilterRule(rule.id);
   });
 
+  it('INITIAL_FETCH_LIMIT pages through the first sync, but stops when quota or videos run out', async () => {
+    process.env.INITIAL_FETCH_LIMIT = '120';
+    onTestFinished(() => {
+      delete process.env.INITIAL_FETCH_LIMIT;
+      init.getDb().prepare("DELETE FROM videos WHERE youtube_id LIKE 'pg%'").run();
+    });
+    const fresh = { ...channel('UCs'), last_checked_at: null };
+    const requested = () => net.getChannelVideos.mock.calls.map(([, o]) => [o.maxResults, o.pageToken]);
+
+    net.getChannelVideos
+      .mockResolvedValueOnce({ videos: [video('pg1')], nextPageToken: 'A' })
+      .mockResolvedValueOnce({ videos: [video('pg2')], nextPageToken: 'B' })
+      .mockResolvedValueOnce({ videos: [video('pg3')], nextPageToken: 'C' });
+    expect(await s.checkChannel(fresh)).toBe(3);
+    expect(requested()).toEqual([[50, undefined], [50, 'A'], [20, 'B']]);
+
+    net.getChannelVideos.mockReset().mockResolvedValueOnce({ videos: [video('pg4')] });   // сторінок більше немає
+    expect(await s.checkChannel(fresh)).toBe(1);
+    expect(net.getChannelVideos).toHaveBeenCalledTimes(1);
+
+    process.env.INITIAL_FETCH_LIMIT = '50 відео';                                         // не число → 50
+    net.getChannelVideos.mockReset().mockResolvedValueOnce({ videos: [], nextPageToken: 'A' });
+    await s.checkChannel(fresh);
+    expect(requested()).toEqual([[50, undefined]]);
+  });
+
   it('later syncs read the RSS feed and fetch details only for unknown ids', async () => {
     net.fetchChannelFeed.mockResolvedValueOnce([
       { video_id: 'v2' }, { video_id: 'v1' }, { video_id: 'live1' },

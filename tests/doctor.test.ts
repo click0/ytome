@@ -72,7 +72,7 @@ describe('doctor', () => {
     expect(byArea(r, 'ffmpeg')).toMatchObject({ status: 'ok', message: 'ffmpeg version 7.1 Copyright' });
     expect(byArea(r, 'youtube-api')).toMatchObject({ status: 'error', fix: expect.stringMatching(/YOUTUBE_API_KEY/) });
     expect(byArea(r, 'quota').status).toBe('ok');
-    expect(byArea(r, 'database')).toMatchObject({ status: 'ok', message: expect.stringMatching(/схема 7, 0 каналів, 0 відео/) });
+    expect(byArea(r, 'database')).toMatchObject({ status: 'ok', message: expect.stringMatching(/схема 8, 0 каналів, 0 відео/) });
     expect(byArea(r, 'storage').status).toBe('ok');
     expect(byArea(r, 'profiles').status).toBe('off');
     expect(byArea(r, 'proxy').status).toBe('off');

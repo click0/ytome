@@ -7,6 +7,8 @@
 
 import { z } from 'zod';
 import { extractVideoId } from '../youtube/ids';
+import { parseIsoDate, parseSince } from '../db/time';
+import { UNSAFE_FOR_OS } from '../text';
 
 // =============================================
 // Helpers
@@ -17,8 +19,11 @@ const videoIdOrUrl = z.string().min(1, 'video_id is required').max(500)
 /** ISO 639-1/2 з необов'язковим регіоном — потрапляє в імена файлів і в регулярні вирази yt-dlp */
 const languageCode = z.string().regex(/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/, 'language: ISO code like uk, en, pt-BR')
   .refine(v => v !== 'all', 'language: ISO code like uk, en, pt-BR ("all" would request every translated track)');
-const channelIdOrHandle = z.string().min(1, 'channel is required');
-const visibility = z.enum(['private', 'public']).default('private');
+const channelIdOrHandle = z.string().trim().min(1, 'channel is required');
+// Без default: інакше повторна підписка без visibility робила б публічний канал приватним
+const visibility = z.enum(['private', 'public']);
+const since = z.string().refine(v => !v.trim() || parseSince(v) !== null, 'since: ISO date (2026-12-31) or a period like 12h, 3d, 2w, 1m, 1y');
+const filePath = z.string().max(4096).refine(v => !UNSAFE_FOR_OS.test(v), 'file path contains characters that are not allowed');
 const visibilityFilter = z.enum(['all', 'private', 'public']).default('all');
 
 // =============================================
@@ -44,7 +49,7 @@ export const unsubscribeSchema = z.object({
 // =============================================
 
 export const getFeedSchema = z.object({
-  since:       z.string().optional(),
+  since:       since.optional(),
   type:        z.enum(['all', 'video', 'short']).default('all').optional(),
   visibility:  visibilityFilter.optional(),
   unseen_only: z.boolean().default(false).optional(),
@@ -83,7 +88,7 @@ export const analyzeTranscriptSchema = z.object({
 export const watchLaterAddSchema = z.object({
   video_id:  videoIdOrUrl,
   priority:  z.enum(['high', 'medium', 'low']).optional(),
-  remind_at: z.string().optional(),
+  remind_at: z.string().refine(v => !v.trim() || parseIsoDate(v) !== null, 'remind_at: ISO date or date-time, e.g. 2026-12-31 or 2026-12-31T18:00:00+02:00').optional(),
   note:      z.string().optional(),
   tags:      z.array(z.string()).optional(),
 });
@@ -129,7 +134,7 @@ export const syncSchema = z.object({
 // =============================================
 
 export const createGroupSchema = z.object({
-  name:       z.string().min(1, 'name is required'),
+  name:       z.string().trim().min(1, 'name is required'),
   visibility: visibility.optional(),
 });
 
@@ -149,7 +154,7 @@ export const exportJsonSchema = z.object({
 });
 
 export const importOpmlSchema = z.object({
-  file_path:          z.string().min(1, 'file_path is required'),
+  file_path:          filePath.min(1, 'file_path is required'),
   default_visibility: z.enum(['private', 'public']).default('private').optional(),
 });
 
@@ -206,7 +211,8 @@ export const downloadSchema = z.object({
 // =============================================
 
 export const proxyAddSchema = z.object({
-  url:     z.string().url('Invalid proxy URL'),
+  // yt-dlp отримує цю адресу через змінну середовища
+  url:     z.string().url('Invalid proxy URL').refine(v => !UNSAFE_FOR_OS.test(v), 'Invalid proxy URL'),
   label:   z.string().optional(),
   enabled: z.boolean().default(true).optional(),
 });
@@ -228,7 +234,7 @@ export const proxySetModeSchema = z.object({
 export const filterAddSchema = z.object({
   type:           z.enum(['whitelist', 'blacklist']),
   scope:          z.enum(['channel', 'description']),
-  value:          z.string().min(1, 'value is required'),
+  value:          z.string().trim().min(1, 'value is required'),   // пробіл збігався б з кожним описом
   case_sensitive: z.boolean().default(false).optional(),
   note:           z.string().optional(),
 });
@@ -262,7 +268,7 @@ export const quotaStatusSchema = z.object({
 export const profileAddSchema = z.object({
   name:            z.string().min(1, 'name is required'),
   youtube_api_key: z.string().optional(),
-  cookie_path:     z.string().optional(),
+  cookie_path:     filePath.optional(),
   notes:           z.string().optional(),
 });
 
@@ -386,7 +392,7 @@ export const summaryRunSchema = z.object({
 });
 
 export const digestSchema = z.object({
-  since:   z.string().optional(),
+  since:   since.optional(),
   channel: z.string().optional(),
 });
 

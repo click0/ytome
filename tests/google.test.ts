@@ -197,6 +197,24 @@ describe('Sheets', () => {
     expect(sheets.listSheetExports()).toEqual([expect.objectContaining({ spreadsheet_id: 'S1', export_type: 'subscriptions' })]);
   });
 
+  it('a spreadsheet deleted from Drive is recreated; other errors and requested ids are not hidden', async () => {
+    const gone = (status: number) => Object.assign(new Error(`HTTP ${status}`), { response: { status } });
+    const { clear } = g.sheets.spreadsheets.values;
+
+    clear.mockRejectedValueOnce(gone(403));
+    await expect(sheets.exportSubscriptionsToSheet()).rejects.toThrow('HTTP 403');
+    clear.mockRejectedValueOnce(gone(404));
+    await expect(sheets.exportSubscriptionsToSheet({ spreadsheetId: 'S1' })).rejects.toThrow('HTTP 404');
+    expect(g.sheets.spreadsheets.create).not.toHaveBeenCalled();
+
+    clear.mockRejectedValueOnce(gone(404));
+    g.sheets.spreadsheets.create.mockResolvedValueOnce({ data: { spreadsheetId: 'S1b' } });
+    expect((await sheets.exportSubscriptionsToSheet()).spreadsheetId).toBe('S1b');
+    expect(sheets.listSheetExports().map(e => e.spreadsheet_id)).toEqual(['S1b']);
+    // повертаємо S1 для наступних тестів
+    init.getDb().prepare("UPDATE sheet_exports SET spreadsheet_id = 'S1' WHERE spreadsheet_id = 'S1b'").run();
+  });
+
   it('watch later export', async () => {
     const { addToWatchLater } = await import('../src/db/queries-v2');
     addToWatchLater('vidGoogle01', { tags: ['a', 'b'], note: 'n' });

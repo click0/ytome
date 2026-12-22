@@ -208,11 +208,13 @@ export function getMediaCached(youtubeId: string, type: MediaType): CacheResult<
 
   // Fallback: шукаємо в стандартних папках
   const exts  = type === 'audio' ? ['mp3', 'm4a', 'opus'] : ['mp4', 'mkv', 'webm'];
-  const dir   = path.join(STORAGE_PATH, 'media', type);
+  const dirs  = type === 'audio' ? ['audio'] : ['video_hd', 'video'];
 
-  for (const ext of exts) {
-    const p = path.join(dir, `${youtubeId}.${ext}`);
-    if (fs.existsSync(p)) return { data: p, source: 'local_file' };
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const p = path.join(STORAGE_PATH, 'media', dir, `${youtubeId}.${ext}`);
+      if (fs.existsSync(p)) return { data: p, source: 'local_file' };
+    }
   }
 
   return { data: null, source: 'not_found' };

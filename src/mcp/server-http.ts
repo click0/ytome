@@ -19,7 +19,7 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import dotenv from 'dotenv';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -29,6 +29,7 @@ import { TOOLS, handleTool } from './handlers.js';
 import { createLogger } from '../logger.js';
 import { safeErrorMessage } from '../redact.js';
 import { ensureSchema } from '../db/schema.js';
+import { envInt } from '../env.js';
 
 const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../../package.json'), 'utf-8')).version;
 
@@ -52,11 +53,11 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): HttpConfig 
   const list = (v?: string) => (v || '').split(',').map(s => s.trim()).filter(Boolean);
   return {
     host:         env.MCP_HOST || 'localhost',
-    port:         parseInt(env.MCP_HTTP_PORT || '3000'),
+    port:         envInt('MCP_HTTP_PORT', 3000, { env, min: 0, max: 65535 }),
     apiKey:       env.MCP_API_KEY || '',
-    rateWindowMs: parseInt(env.RATE_LIMIT_WINDOW_MS || '60000'),
-    rateMax:      parseInt(env.RATE_LIMIT_MAX || '60'),
-    maxSessions:  parseInt(env.MCP_MAX_SESSIONS || '20'),
+    rateWindowMs: envInt('RATE_LIMIT_WINDOW_MS', 60_000, { env, min: 1000 }),
+    rateMax:      envInt('RATE_LIMIT_MAX', 60, { env }),
+    maxSessions:  envInt('MCP_MAX_SESSIONS', 20, { env }),
     allowedHosts: list(env.MCP_ALLOWED_HOSTS).map(h => h.toLowerCase()),
     corsOrigins:  list(env.MCP_CORS_ORIGINS),
   };
@@ -285,8 +286,12 @@ function start(): void {
 
   process.on('SIGTERM', () => {
     log.info('shutting down');
-    sessions.clear();
     httpServer.close(() => process.exit(0));
+    // close() чекає на відкриті з'єднання, а SSE не закривається ніколи: без цього
+    // зупинка служби чи контейнера тривала б до SIGKILL
+    for (const transport of sessions.values()) transport.close().catch(() => { /* вже закрито */ });
+    sessions.clear();
+    setTimeout(() => httpServer.closeAllConnections(), 1000).unref();
   });
 }
 

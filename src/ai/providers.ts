@@ -6,6 +6,7 @@
 import axios from 'axios';
 import { axiosProxyConfig } from '../proxy/manager';
 import { createLogger } from '../logger';
+import { parseJsonReply } from './json';
 
 const log = createLogger('ai');
 
@@ -122,8 +123,8 @@ export async function askProvider(req: ProviderRequest): Promise<ProviderRespons
   }
   // OpenRouter вимагає ці заголовки
   if (req.provider === 'openrouter') {
-    headers['HTTP-Referer'] = 'https://github.com/yt-vault';
-    headers['X-Title']      = 'yt-vault';
+    headers['HTTP-Referer'] = 'https://github.com/click0/ytome';
+    headers['X-Title']      = 'ytome';
   }
 
   const body = isOllama
@@ -170,9 +171,8 @@ export async function askProvider(req: ProviderRequest): Promise<ProviderRespons
  */
 export async function askProviderJSON<T>(req: ProviderRequest): Promise<T | null> {
   try {
-    const res   = await askProvider({ ...req, json: true });
-    const clean = res.text.replace(/```json|```/g, '').trim();
-    return JSON.parse(clean) as T;
+    const res = await askProvider({ ...req, json: true });
+    return parseJsonReply(res.text) as T;
   } catch (e) {
     log.warn({ provider: req.provider, error: (e as Error).message }, 'JSON parse error');
     return null;

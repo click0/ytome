@@ -234,15 +234,15 @@ Linux:    ~/.config/Claude/claude_desktop_config.json
 
 | Інструмент | Опис |
 |------------|------|
-| `subscribe` | Додати канал за `@handle` або channel ID. Параметри: `visibility` (private/public), `note` |
+| `subscribe` | Додати канал за `@handle` або channel ID. Параметри: `visibility` (private/public), `notes` |
 | `list_subscriptions` | Список підписок. Фільтр: `all` / `private` / `public` |
-| `unsubscribe` | Видалити канал з підписок |
+| `unsubscribe` | Видалити канал з підписок; його відео, транскрипти й файли лишаються в архіві |
 
 ### Стрічка
 
 | Інструмент | Опис |
 |------------|------|
-| `get_feed` | Нові відео/Shorts за період. Параметри: `since` ("1d","1w","1m"), `type` (video/short/all) |
+| `get_feed` | Нові відео/Shorts за період. Параметри: `since` ("12h","1d","1w","1m","1y" або дата ISO), `type` (video/short/all) |
 | `mark_seen` | Позначити відео як переглянуте |
 | `sync` | Примусова перевірка. Без параметрів = усі канали |
 
@@ -454,4 +454,4 @@ npm run db:init      # Ініціалізація бази даних
 
 ---
 
-*ytome v0.99 · BSD 3-Clause License · Vladyslav V. Prodan · 2026*
+*ytome v1.0 · BSD 3-Clause License · Vladyslav V. Prodan · 2026*

@@ -37,7 +37,9 @@ describe('proxy CRUD', () => {
       label: 'tor', enabled: true, healthy: true, fail_count: 0,
     });
     expect(px.addProxy({ url: 'https://proxy.example' })).toMatchObject({ protocol: 'https', port: 443 });
-    expect(px.addProxy({ url: 'ftp://weird.example' })).toMatchObject({ protocol: 'http', port: 1080 });
+    expect(px.addProxy({ url: 'http://proxy.example:80' })).toMatchObject({ protocol: 'http', port: 80 });
+    expect(() => px.addProxy({ url: 'ftp://weird.example' })).toThrow(/Unsupported proxy protocol "ftp"/);
+    expect(() => px.addProxy({ url: 'socks4://weird.example' })).toThrow(/socks5/);
   });
 
   it('re-adding the same URL updates label/enabled instead of duplicating', () => {
@@ -47,6 +49,25 @@ describe('proxy CRUD', () => {
     expect(px.listProxies()).toEqual([expect.objectContaining({ label: 'b', enabled: false })]);
     px.setProxyEnabled(a.id, true);
     expect(px.listProxies()[0].enabled).toBe(true);
+  });
+
+  it('PROXY_MODE from .env applies until a mode is chosen; a typo is an error, not a direct connection', () => {
+    const set = (key: string, value: string) =>
+      init.getDb().prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(key, value);
+    // свіжа база: 'disabled' лише з міграції, ніхто нічого не вибирав
+    init.getDb().prepare("DELETE FROM settings WHERE key = 'proxy_mode_chosen'").run();
+    set('proxy_mode', 'disabled');
+    process.env.PROXY_MODE = 'single';
+    try {
+      expect(px.getProxyMode()).toBe('single');
+      expect(() => px.selectProxy()).toThrow(/No healthy proxy/);
+      process.env.PROXY_MODE = 'singel';
+      expect(() => px.getProxyMode()).toThrow(/PROXY_MODE="singel"/);
+      px.setProxyMode('disabled');                       // явний вибір сильніший за .env
+      expect(px.getProxyMode()).toBe('disabled');
+    } finally {
+      delete process.env.PROXY_MODE;
+    }
   });
 
   it('mode defaults to disabled and is persisted', () => {

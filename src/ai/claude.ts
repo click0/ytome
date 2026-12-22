@@ -14,6 +14,7 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { createLogger } from '../logger';
+import { parseJsonReply } from './json';
 
 const log = createLogger('ai');
 
@@ -52,10 +53,12 @@ interface ModelInfo {
   fallbacks: boolean;     // підтримує серверний fallback "default"
 }
 
-/** Поточні моделі (ціни Anthropic API, листопад 2026) */
+/** Поточні моделі (ціни Anthropic API, грудень 2026) */
 export const MODEL_INFO: Record<string, ModelInfo> = {
   'claude-haiku-5-5':  { input: 0.10, output: 0.50, effort: true, fallbacks: false },
+  'claude-sonnet-5-6': { input: 2.00, output: 10.0, effort: true, fallbacks: true },
   'claude-sonnet-5-5': { input: 2.00, output: 10.0, effort: true, fallbacks: true },
+  'claude-opus-5-6':   { input: 4.00, output: 20.0, effort: true, fallbacks: true },
   'claude-opus-5-5':   { input: 4.00, output: 20.0, effort: true, fallbacks: true },
   'claude-fable-5-2':  { input: 8.00, output: 40.0, effort: true, fallbacks: true },
   'claude-fable-5-1':  { input: 10.0, output: 50.0, effort: true, fallbacks: true }, // попередня, ще доступна
@@ -160,9 +163,8 @@ export async function askClaude(req: ClaudeRequest): Promise<ClaudeResponse> {
  */
 export async function askClaudeJSON<T>(req: Omit<ClaudeRequest, 'json'>): Promise<T | null> {
   try {
-    const res  = await askClaude({ ...req, json: true });
-    const clean = res.text.replace(/```json|```/g, '').trim();
-    return JSON.parse(clean) as T;
+    const res = await askClaude({ ...req, json: true });
+    return parseJsonReply(res.text) as T;
   } catch (e) {
     log.warn({ provider: 'claude', error: (e as Error).message }, 'JSON parse error');
     return null;

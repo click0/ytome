@@ -1,6 +1,6 @@
 {
   "name": "ytome",
-  "version": "0.99.2",
+  "version": "1.0.0",
   "description": "Independent YouTube archive & MCP server for Claude",
   "engines": {
     "node": ">=20"
@@ -20,6 +20,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:fuzz": "node scripts/fuzz.mjs",
     "check:version": "node scripts/check-version.mjs",
     "smoke": "npm run build && node scripts/smoke.mjs",
     "doctor": "node dist/doctor/index.js"
@@ -49,6 +50,7 @@
     "@types/node": "^26.6.12",
     "@types/node-cron": "^3.0.11",
     "@vitest/coverage-v8": "^5.1.1",
+    "fast-check": "^4.11.1",
     "typescript": "^7.1.2",
     "vitest": "^5.1.1"
   }

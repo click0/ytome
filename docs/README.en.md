@@ -234,15 +234,15 @@ If the server is connected, Claude will see the `ytome` tools and respond (with 
 
 | Tool | Description |
 |------|-------------|
-| `subscribe` | Add a channel by `@handle` or channel ID. Params: `visibility` (private/public), `note` |
+| `subscribe` | Add a channel by `@handle` or channel ID. Params: `visibility` (private/public), `notes` |
 | `list_subscriptions` | List subscriptions. Filter: `all` / `private` / `public` |
-| `unsubscribe` | Remove a channel from subscriptions |
+| `unsubscribe` | Remove a channel from subscriptions; its videos, transcripts and files stay in the archive |
 
 ### Feed
 
 | Tool | Description |
 |------|-------------|
-| `get_feed` | New videos/Shorts for a period. Params: `since` ("1d","1w","1m"), `type` (video/short/all) |
+| `get_feed` | New videos/Shorts for a period. Params: `since` ("12h","1d","1w","1m","1y" or an ISO date), `type` (video/short/all) |
 | `mark_seen` | Mark a video as watched |
 | `sync` | Force check for new videos. No params = all channels |
 
@@ -454,4 +454,4 @@ npm run db:init     # Initialize database
 
 ---
 
-*ytome v0.99 · BSD 3-Clause License · Vladyslav V. Prodan · 2026*
+*ytome v1.0 · BSD 3-Clause License · Vladyslav V. Prodan · 2026*

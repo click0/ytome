@@ -6,14 +6,17 @@ import { getNextProxy, getProxyMode } from '../proxy/manager';
 import { createLogger } from '../logger';
 import { redactCredentials, safeErrorMessage } from '../redact';
 import { assertVideoId, isVideoId } from './ids';
+import { decodeEntities, UNSAFE_FOR_OS } from '../text';
+import { envInt } from '../env';
 
 const execFileAsync = promisify(execFile);
 const log = createLogger('ytdlp');
 
 const STORAGE_PATH = process.env.STORAGE_PATH || './storage';
+const UNSAFE_CHARS = new RegExp(UNSAFE_FOR_OS.source, 'gu');
 const YTDLP_BIN    = process.env.YTDLP_BIN    || 'yt-dlp'; // або повний шлях
 // З ретраями та backoff великий файл може качатись довше — 30 хв за замовчуванням
-const DOWNLOAD_TIMEOUT_MS = parseInt(process.env.YTDLP_TIMEOUT_MIN || '30') * 60 * 1000;
+const DOWNLOAD_TIMEOUT_MS = envInt('YTDLP_TIMEOUT_MIN', 30, { max: 24 * 60 }) * 60 * 1000;
 
 /**
  * Вбудована надійність yt-dlp: докачка обірваних файлів,
@@ -272,30 +275,41 @@ export async function downloadVideo(
 // Отримати тільки субтитри (для транскрипцій)
 // =============================================
 
+export interface DownloadedSubtitles {
+  srt: string;
+  language: string;          // мова завантаженого файла, а не та, яку просили
+}
+
+/**
+ * Субтитри відео. Мову вказано — вона, інакше англійська; не вказано — мова
+ * оригіналу ("uk-orig" серед автосубтитрів), інакше англійська.
+ */
 export async function downloadSubtitles(
   videoId: string,
-  requestedLang = 'en',
+  requestedLang?: string,
   cookiePath?: string
-): Promise<string | null> {
+): Promise<DownloadedSubtitles | null> {
   const lang = safeLang(requestedLang);
   const check = await checkYtDlp();
   if (!check.available) return null;
 
   const outDir = path.join(STORAGE_PATH, 'transcripts', 'srt');
-  if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
-
-  const outTemplate = path.join(outDir, `%(id)s.%(ext)s`);
+  const url = `https://www.youtube.com/watch?v=${assertVideoId(videoId)}`;
+  fs.mkdirSync(outDir, { recursive: true });
+  // Окрема тека на запуск: у спільній лежать .srt попередніх разів, і невдале
+  // завантаження видавало б старий файл за щойно отриманий
+  const runDir = fs.mkdtempSync(path.join(outDir, '.run-'));
 
   const args = [
-    `https://www.youtube.com/watch?v=${assertVideoId(videoId)}`,
+    url,
     ...BASE_ARGS,
     '--no-playlist',
     '--skip-download',
     '--write-subs', '--write-auto-subs',
-    '--sub-langs', `${subLangPattern(lang)},en`,
+    '--sub-langs', requestedLang ? `${subLangPattern(lang)},en` : `.*-orig,${subLangPattern('en')}`,
     '--sub-format', 'vtt',
     '--convert-subs', 'srt',
-    '--output', outTemplate,
+    '--output', path.join(runDir, '%(id)s.%(ext)s'),
     '--quiet',
     '--no-warnings',
     '--retries', '5',
@@ -306,21 +320,27 @@ export async function downloadSubtitles(
     args.push('--cookies', cookiePath);
   }
 
-  const env = ytdlpEnv();
-
   try {
+    const env = ytdlpEnv();
     await execFileAsync(YTDLP_BIN, args, { timeout: 60_000, env });
 
-    // Завантажений .srt: потрібна мова → її регіональний варіант (pt-BR) → англійська
-    const files = fs.readdirSync(outDir).filter(f => f.startsWith(`${videoId}.`) && f.endsWith('.srt'));
-    const pick = (l: string) => files.find(f => f === `${videoId}.${l}.srt`)
-      ?? files.find(f => f.startsWith(`${videoId}.${l}-`));
-    const found = pick(lang) ?? pick('en');
+    // <id>.<мова>.srt: потрібна мова → її регіональний варіант (pt-BR) → англійська
+    const langs = fs.readdirSync(runDir)
+      .filter(f => f.startsWith(`${videoId}.`) && f.endsWith('.srt'))
+      .map(f => f.slice(videoId.length + 1, -'.srt'.length));
+    const pick = (l: string) => langs.find(x => x === l) ?? langs.find(x => x.startsWith(`${l}-`));
+    const found = (requestedLang ? pick(lang) : langs.find(x => x.endsWith('-orig'))) ?? pick('en');
     if (!found) return null;
-    return fs.readFileSync(path.join(outDir, found), 'utf-8');
+
+    const language = found.replace(/-orig$/, '');
+    const saved = path.join(outDir, `${videoId}.${language}.srt`);
+    fs.renameSync(path.join(runDir, `${videoId}.${found}.srt`), saved);
+    return { srt: fs.readFileSync(saved, 'utf-8'), language };
   } catch (e: any) {
     log.error({ videoId, error: safeErrorMessage(e) }, 'subtitle download failed');
     return null;
+  } finally {
+    fs.rmSync(runDir, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
@@ -350,7 +370,7 @@ export async function searchVideos(query: string, opts: { limit?: number } = {})
   }
   const limit = Math.max(1, Math.min(50, opts.limit ?? 10));
   const args = [
-    `ytsearch${limit}:${query}`,
+    `ytsearch${limit}:${query.replace(UNSAFE_CHARS, ' ')}`,
     ...BASE_ARGS,
     '--flat-playlist', '--dump-single-json',
     '--no-warnings', '--quiet',
@@ -435,19 +455,57 @@ export async function downloadAudioForTranscription(
 }
 
 // =============================================
-// Парсер SRT → чистий текст
+// Парсер SRT
 // =============================================
 
+export interface SubtitleCue {
+  start: number;             // секунди
+  dur:   number;
+  text:  string;
+}
+
+const SRT_TIMING = /^\s*(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})\s*-->\s*(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})/;
+/** Теги форматування SRT/VTT і позиція {\an8}; "x < 5" чи "a<b" лишаються текстом */
+const SUBTITLE_TAGS = /<\/?(?:[ibus]|ruby|rt)>|<\/?(?:c|v|lang)(?:[.\s][^<>]*)?>|<\/?font(?:\s[^<>]*)?>|<\d+:\d{2}(?::\d{2})?\.\d{3}>|\{\\an?\d+\}/gi;
+
+const cleanSubtitleLine = (line: string) =>
+  decodeEntities(line.replace(SUBTITLE_TAGS, '')).replace(/\s+/g, ' ').trim();
+
+/**
+ * SRT → репліки з часом. Межі реплік визначають рядки "час --> час", тож рядок
+ * із самого числа ("2024") чи з часом у тексті не губиться. Автосубтитри YouTube
+ * «рухомі»: кожна репліка повторює попередній рядок — такі повтори прибираємо.
+ */
+export function parseSrt(srt: string): SubtitleCue[] {
+  const lines = srt.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
+  const at = lines.flatMap((l, i) => (SRT_TIMING.test(l) ? [i] : []));
+  const sec = (h: string | undefined, m: string, s: string, ms: string) =>
+    parseInt(h || '0') * 3600 + parseInt(m) * 60 + parseInt(s) + parseInt(ms.padEnd(3, '0')) / 1000;
+
+  const cues: SubtitleCue[] = [];
+  let prevEnd = -1;
+  let prevLine = '';
+  at.forEach((lineNo, i) => {
+    const m = lines[lineNo].match(SRT_TIMING)!;
+    const start = sec(m[1], m[2], m[3], m[4]);
+    const end = Math.max(start, sec(m[5], m[6], m[7], m[8]));
+    let body = lines.slice(lineNo + 1, at[i + 1]);
+    // Останній рядок перед наступним часом — номер наступної репліки
+    if (i + 1 < at.length && /^\s*\d+\s*$/.test(body[body.length - 1] ?? '')) body = body.slice(0, -1);
+
+    let text = body.map(cleanSubtitleLine).filter(Boolean);
+    // Впритул до попередньої й починається з її останнього рядка — «рухомі» субтитри
+    if (start <= prevEnd + 0.05 && text[0] === prevLine) text = text.slice(1);
+    prevEnd = Math.max(prevEnd, end);
+    if (text.length === 0) return;
+    prevLine = text[text.length - 1];
+    cues.push({ start, dur: Math.round((end - start) * 1000) / 1000, text: text.join(' ') });
+  });
+  return cues;
+}
+
+/** SRT → суцільний текст; без жодного рядка з часом — просто очищений текст */
 export function srtToText(srt: string): string {
-  return srt
-    .split('\n')
-    .filter(line => {
-      if (/^\d+$/.test(line.trim())) return false;        // номер блоку
-      if (/\d{2}:\d{2}:\d{2}/.test(line)) return false;  // тайм-код
-      return line.trim().length > 0;
-    })
-    .join(' ')
-    .replace(/<[^>]+>/g, '')                              // HTML теги
-    .replace(/\s+/g, ' ')
-    .trim();
+  const cues = parseSrt(srt);
+  return (cues.length ? cues.map(c => c.text) : srt.split(/\r\n|\r|\n/).map(cleanSubtitleLine).filter(Boolean)).join(' ');
 }

@@ -6,6 +6,7 @@
  * Вартість: 1 одиниця квоти на сторінку (50 треків) — дуже дешево.
  */
 import { getYoutube } from './api';
+import { parseIsoDuration } from './duration';
 import { trackQuota, assertQuota } from '../db/quota';
 import { createLogger } from '../logger';
 
@@ -123,12 +124,4 @@ async function enrichDurations(tracks: MusicTrackInfo[]): Promise<void> {
       if (d != null) t.duration_sec = d;
     }
   }
-}
-
-/** PT1H2M3S → 3723 */
-function parseIsoDuration(iso?: string | null): number | undefined {
-  if (!iso) return undefined;
-  const m = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
-  if (!m) return undefined;
-  return (parseInt(m[1] || '0') * 3600) + (parseInt(m[2] || '0') * 60) + parseInt(m[3] || '0');
 }

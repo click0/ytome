@@ -9,6 +9,7 @@
  */
 import axios from 'axios';
 import { axiosProxyConfig } from '../proxy/manager';
+import { decodeEntities } from '../text';
 
 export interface FeedEntry {
   video_id: string;
@@ -18,17 +19,6 @@ export interface FeedEntry {
 }
 
 const FEED_URL = 'https://www.youtube.com/feeds/videos.xml?channel_id=';
-
-function decodeEntities(s: string): string {
-  return s
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(parseInt(n, 10)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
-    .replace(/&amp;/g, '&');
-}
 
 function tag(block: string, name: string): string | undefined {
   const m = block.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`));

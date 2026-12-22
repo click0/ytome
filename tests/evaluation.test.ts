@@ -158,3 +158,34 @@ describe('model scores are validated', () => {
     expect(r.find(x => x.video_id === 'a')!.ai_summary).toBeUndefined();
   });
 });
+
+describe('keywords are whole words', () => {
+  const volatility = async (title: string) =>
+    (await evaluateVideo({ youtube_id: 'vid0000000w', title, published_at: daysAgo(10), has_captions: false })).volatility;
+
+  it('"rag" is not in "storage", but plurals and punctuation count', async () => {
+    expect(await volatility('Cloud storage for coverage')).toBe('low');
+    expect(await volatility('Laws of reaction')).toBe('low');
+    expect(await volatility('RAG: how it works')).toBe('high');
+    expect(await volatility('Local LLMs explained')).toBe('high');
+  });
+
+  it('the current year is a freshness signal in any year', async () => {
+    const signals = async (title: string) => {
+      ai.json = {};
+      return (await evaluateVideo({ youtube_id: 'vid0000000y', title, published_at: daysAgo(10), has_captions: false })).score.tech_currency;
+    };
+    const none = await signals('Knitting guide 2019');
+    expect(await signals('Knitting guide 2026')).toBeGreaterThan(none);
+    vi.setSystemTime(new Date('2031-03-01T00:00:00Z'));
+    expect(await signals('Knitting guide 2031')).toBeGreaterThan(none);
+    expect(await signals('Knitting guide 2026')).toBe(none);
+  });
+
+  it('topics and audience of the wrong type fall back', async () => {
+    ai.json = { topics: { topics: 'react, hooks' }, audience: { audience: ['devs'] } };
+    const r = await evaluateVideo({ youtube_id: 'vid0000000t', title: 'T', published_at: daysAgo(1), tags: ['a', 'b'], has_captions: false });
+    expect(r.ai_topics).toEqual(['a', 'b']);
+    expect(r.ai_audience).toBeUndefined();
+  });
+});

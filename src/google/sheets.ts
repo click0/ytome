@@ -32,6 +32,26 @@ function assertAllowedSpreadsheet(id?: string): void {
   }
 }
 
+/**
+ * Записати в таблицю, яку вказав користувач, інакше в ту, що була минулого разу.
+ * Її могли видалити з Drive — тоді створюємо нову, а не падаємо щоразу з 404.
+ */
+async function exportSheet(type: SheetExportType, data: SheetData, requestedId?: string) {
+  const previous = requestedId ? undefined : lastExportId(type);
+  let result;
+  try {
+    result = await writeSheet(data, requestedId || previous);
+  } catch (e: any) {
+    const status = e?.response?.status ?? e?.status ?? Number(e?.code);
+    if (!previous || status !== 404) throw e;
+    log.warn({ type }, 'the previous spreadsheet no longer exists — creating a new one');
+    getDb().prepare('DELETE FROM sheet_exports WHERE spreadsheet_id = ?').run(previous);
+    result = await writeSheet(data);
+  }
+  trackExport(result.spreadsheetId, type, result.url, data.title);
+  return result;
+}
+
 /** Створити або оновити spreadsheet і записати дані */
 async function writeSheet(data: SheetData, spreadsheetId?: string): Promise<{
   spreadsheetId: string; url: string; rowCount: number;
@@ -100,8 +120,7 @@ export async function exportSubscriptionsToSheet(opts: {
       `https://youtube.com/channel/${c.youtube_id}`,
     ]),
   };
-  const result = await writeSheet(data, opts.spreadsheetId || lastExportId('subscriptions'));
-  trackExport(result.spreadsheetId, 'subscriptions', result.url, data.title);
+  const result = await exportSheet('subscriptions', data, opts.spreadsheetId);
   log.info({ rows: result.rowCount }, 'subscriptions exported to Sheets');
   return result;
 }
@@ -120,8 +139,7 @@ export async function exportWatchLaterToSheet(opts: {
       i.tags?.join(', ') ?? null, i.note, i.added_at, i.url,
     ]),
   };
-  const result = await writeSheet(data, opts.spreadsheetId || lastExportId('watch_later'));
-  trackExport(result.spreadsheetId, 'watch_later', result.url, data.title);
+  const result = await exportSheet('watch_later', data, opts.spreadsheetId);
   log.info({ rows: result.rowCount }, 'watch later exported to Sheets');
   return result;
 }
@@ -142,8 +160,7 @@ export async function exportStatsToSheet(opts: {
       breakdown[i]?.operation ?? '', breakdown[i]?.calls ?? '', breakdown[i]?.total_units ?? '',
     ]),
   };
-  const result = await writeSheet(data, opts.spreadsheetId || lastExportId('stats'));
-  trackExport(result.spreadsheetId, 'stats', result.url, data.title);
+  const result = await exportSheet('stats', data, opts.spreadsheetId);
   log.info({ rows: result.rowCount }, 'stats exported to Sheets');
   return result;
 }

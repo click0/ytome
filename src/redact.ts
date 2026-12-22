@@ -4,8 +4,9 @@
  *   ?key=… / &access_token=… → ?key=*** (ключ YouTube API в URL помилок googleapis).
  * Решта тексту не змінюється.
  */
-// Userinfo — до ОСТАННЬОГО "@" перед хостом: пароль може містити "@", лапки тощо
-const CREDENTIALS_IN_URL = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@(?=[^\s@/?#]*(?:[/?#\s]|$))/gi;
+// Userinfo — до ОСТАННЬОГО "@" перед хостом: пароль може містити "@", лапки тощо.
+// Довжина схеми обмежена: інакше "a.a.a.…" (100 КБ) розбиралось би секундами
+const CREDENTIALS_IN_URL = /\b([a-z][a-z0-9+.-]{0,30}:\/\/)[^\s/?#]*@(?=[^\s@/?#]*(?:[/?#\s]|$))/gi;
 const SECRET_QUERY_PARAMS = /([?&](?:key|api_key|apikey|access_token|token|client_secret|password)=)[^&#\s"']+/gi;
 
 export function redactCredentials(text: string): string {

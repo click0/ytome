@@ -350,3 +350,31 @@ describe('data fixes', () => {
     expect(cache.transcriptMatchesLanguage('en', undefined)).toBe(true);
   });
 });
+
+describe('periods, dates and settings', () => {
+  it('parseSince: periods and ISO dates; everything else is refused', async () => {
+    const { parseSince, parseIsoDate } = await import('../src/db/time');
+    const now = Date.parse('2026-12-21T00:00:00Z');
+    expect(['12h', '3d', '2W', '1m', '1y', '2026-12-01'].map(v => parseSince(v, now)?.slice(0, 13))).toEqual([
+      '2026-12-20T12', '2026-12-18T00', '2026-12-07T00', '2026-11-21T00', '2025-12-21T00', '2026-12-01T00',
+    ]);
+    expect(['', 'last week', '3', '1x', '2026-02-31', '2026-13-01', 'foo 1'].map(v => parseSince(v, now))).toEqual(Array(7).fill(null));
+    expect(parseIsoDate('2026-12-21 10:00:00Z')?.toISOString()).toBe('2026-12-21T10:00:00.000Z');
+  });
+
+  it('envInt: default for empty, garbage and out-of-range values', async () => {
+    const { envInt } = await import('../src/env');
+    const read = (X: string, o = {}) => envInt('X', 7, { env: { X }, ...o });
+    expect([read(''), read(' 12 '), read('30хв'), read('1.5'), read('0'), read('-1'), read('0', { min: 0 }), read('99', { max: 50 })])
+      .toEqual([7, 12, 7, 7, 7, 7, 0, 7]);
+    expect(envInt('MISSING', 5, { env: {} })).toBe(5);
+  });
+
+  it('media downloaded as video_hd is found without a stored path', async () => {
+    const { getMediaCached } = await import('../src/cache/resolver');
+    const dir = path.join(process.env.STORAGE_PATH!, 'media', 'video_hd');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'hdhdhdhdhdh.mkv'), 'x');
+    expect(getMediaCached('hdhdhdhdhdh', 'video')).toEqual({ data: path.join(dir, 'hdhdhdhdhdh.mkv'), source: 'local_file' });
+  });
+});
