@@ -28,6 +28,8 @@ let ids: typeof import('../src/youtube/ids');
 let ytdlp: typeof import('../src/youtube/ytdlp');
 let duration: typeof import('../src/youtube/duration');
 let opml: typeof import('../src/youtube/export');
+let queries: typeof import('../src/db/queries');
+let shorts: typeof import('../src/youtube/shorts');
 let nfo: typeof import('../src/export/nfo');
 let redact: typeof import('../src/redact');
 let time: typeof import('../src/db/time');
@@ -46,6 +48,8 @@ beforeAll(async () => {
   ytdlp = await import('../src/youtube/ytdlp');
   duration = await import('../src/youtube/duration');
   opml = await import('../src/youtube/export');
+  queries = await import('../src/db/queries');
+  shorts = await import('../src/youtube/shorts');
   nfo = await import('../src/export/nfo');
   redact = await import('../src/redact');
   time = await import('../src/db/time');
@@ -193,6 +197,20 @@ describe('video duration', () => {
   });
 });
 
+describe('Shorts', () => {
+  const size = fc.integer({ min: 72, max: 720 });
+
+  it('never longer than three minutes, never wide, and everything narrow up to a minute is one', () => {
+    fc.assert(fc.property(fc.option(fc.integer({ min: 0, max: 400 }), { nil: null }), size, size, date, text(20), (durationSec, width, height, d, s) => {
+      const known = shorts.isShort({ durationSec, width, height, publishedAt: d.toISOString(), text: s });
+      if (known) expect(durationSec! > 0 && durationSec! <= 180 && width <= height).toBe(true);
+      if (durationSec !== null && durationSec > 0 && durationSec <= 60) expect(known).toBe(width <= height);
+      // бита дата чи невідомі пропорції не ламають і не роблять Short із довгого відео
+      if (shorts.isShort({ durationSec, publishedAt: s, text: s })) expect(durationSec!).toBeLessThanOrEqual(180);
+    }));
+  });
+});
+
 describe('SRT subtitles', () => {
   const stamp = (ms: number) => {
     const p = (n: number, w = 2) => String(n).padStart(w, '0');
@@ -271,19 +289,25 @@ describe('transcript failures', () => {
 // =============================================
 
 describe('OPML', () => {
-  it('export → import returns the same channels', () => {
+  it('export → import returns the same channels and groups', () => {
     const db = init.getDb();
     const channel = fc.record({
       name: title().filter(s => s.trim() !== ''),
       notes: fc.option(fc.oneof(title(), text(40)), { nil: null }),
       visibility: fc.constantFrom('public' as const, 'private' as const),
       handle: fc.option(fc.constantFrom('@a.b', '@щось', '@x_1'), { nil: null }),
+      groups: fc.uniqueArray(fc.nat(2)),
     });
-    fc.assert(fc.property(fc.array(channel, { minLength: 1, maxLength: 5 }), list => {
-      db.prepare('DELETE FROM channels').run();
+    const groupName = title().map(s => s.trim()).filter(s => s !== '');
+    const groupNames = fc.uniqueArray(groupName, { minLength: 3, maxLength: 3 });
+    fc.assert(fc.property(fc.array(channel, { minLength: 1, maxLength: 5 }), groupNames, (list, names) => {
+      db.exec('DELETE FROM channel_group_members; DELETE FROM channel_groups; DELETE FROM channels');
+      const groupIds = names.map(n => queries.createGroup(n, 'public'));
       list.forEach((c, i) => {
         db.prepare('INSERT INTO channels (youtube_id, name, handle, notes, visibility) VALUES (?, ?, ?, ?, ?)')
           .run(`UC${String(i).padStart(22, '0')}`, c.name, c.handle, c.notes, c.visibility);
+        const { id } = queries.getChannel(`UC${String(i).padStart(22, '0')}`);
+        for (const g of c.groups) queries.addChannelToGroup(groupIds[g], id);
       });
       const { content } = opml.exportOPML({ visibility: 'all', filename: 'fuzz.opml' });
       expect(XML_CHARS.test(content)).toBe(true);
@@ -295,13 +319,14 @@ describe('OPML', () => {
         expect(r.visibility).toBe(c.visibility);
         expect(r.handle).toBe(c.handle ?? undefined);
         expect(r.notes).toBe(c.notes ? xmlSafe(c.notes) || undefined : undefined);
+        expect((r.groups ?? []).map(g => g.name).sort()).toEqual(c.groups.map(g => names[g]).sort());
       });
     }));
-    db.prepare('DELETE FROM channels').run();
+    db.exec('DELETE FROM channel_group_members; DELETE FROM channel_groups; DELETE FROM channels');
   });
 
   it('never throws and every result has a channel ID', () => {
-    const soup = fc.array(fc.constantFrom('<outline', ' text="', '"', "'", '>', '/>', ' youtubeId="UC1"', ' xmlUrl=', '&#x;', '&#99999999;', 'я'))
+    const soup = fc.array(fc.constantFrom('<outline', '</outline>', ' text="', '"', "'", '>', '/>', ' youtubeId="UC1"', ' xmlUrl=', '&#x;', '&#99999999;', 'я'))
       .map(a => a.join(''));
     fc.assert(fc.property(fc.oneof(text(), soup), s => {
       for (const c of opml.parseOPML(s)) expect(c.youtube_id).toBeTruthy();
@@ -309,7 +334,9 @@ describe('OPML', () => {
   });
 
   it('stays fast on a hostile file', () => {
-    expect(elapsed(() => opml.parseOPML('<outline '.repeat(20_000)))).toBeLessThan(500);
+    for (const s of ['<outline ', '<outline text="a">', '</outline>', `<outline ${' '.repeat(50)}`]) {
+      expect(elapsed(() => opml.parseOPML(s.repeat(20_000))), s.slice(0, 20)).toBeLessThan(500);
+    }
   });
 });
 

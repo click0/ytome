@@ -15,7 +15,8 @@ const MAX_OPML_BYTES = 10 * 1024 * 1024;
 import {
   getChannels, addChannel, getChannel, findChannel, unsubscribeChannel, getNewVideos,
   markAsSeen, getTranscript, saveTranscriptForVideo,
-  hasTranscript, createGroup, getGroups, getKnownVideoIds,
+  hasTranscript, createGroup, findGroup, findGroupByName, addChannelToGroup, removeChannelFromGroup, deleteGroup,
+  getGroups, getGroupChannels, getKnownVideoIds,
 } from '../db/queries';
 import { parseIsoDate, parseSince } from '../db/time';
 import {
@@ -79,6 +80,7 @@ export const TOOLS: Tool[] = [
       type: 'object',
       properties: {
         visibility: { type: 'string', enum: ['all', 'private', 'public'], default: 'all' },
+        group: { type: 'string', description: 'Только каналы этой группы (название или ID)' },
       },
     },
   },
@@ -105,6 +107,7 @@ export const TOOLS: Tool[] = [
         since: { type: 'string', description: 'ISO дата или период: "12h", "3d", "1w", "1m", "1y"' },
         type: { type: 'string', enum: ['all', 'video', 'short'], default: 'all' },
         visibility: { type: 'string', enum: ['all', 'private', 'public'], default: 'all' },
+        group: { type: 'string', description: 'Только каналы этой группы (название или ID)' },
         unseen_only: { type: 'boolean', default: false },
       },
     },
@@ -233,6 +236,7 @@ export const TOOLS: Tool[] = [
       properties: {
         since:   { type: 'string', description: '1d / 1w / 1m або дата ISO. За замовчуванням 1d' },
         channel: { type: 'string', description: 'Лише цей канал (ID або @handle)' },
+        group:   { type: 'string', description: 'Лише канали цієї групи (назва або ID)' },
       },
     },
   },
@@ -335,7 +339,7 @@ export const TOOLS: Tool[] = [
   // ----------- Группы -----------
   {
     name: 'create_group',
-    description: 'Создать группу каналов',
+    description: 'Создать группу каналов. Добавить в неё каналы — add_to_group',
     inputSchema: {
       type: 'object',
       properties: {
@@ -368,12 +372,13 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'import_opml',
-    description: 'Импорт подписок из OPML файла',
+    description: 'Импорт подписок из OPML файла (ytome, Feedly, Inoreader…). Папки становятся группами каналов',
     inputSchema: {
       type: 'object',
       properties: {
         file_path: { type: 'string', description: 'Путь к .opml файлу' },
         default_visibility: { type: 'string', enum: ['private', 'public'], default: 'private' },
+        include_groups: { type: 'boolean', default: true, description: 'false — не создавать группы из папок' },
       },
       required: ['file_path'],
     },
@@ -568,8 +573,41 @@ export const TOOLS: Tool[] = [
 
   {
     name: 'list_groups',
-    description: 'Показать список групп каналов',
+    description: 'Показать группы каналов и каналы в каждой',
     inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'add_to_group',
+    description: 'Добавить каналы из подписок в группу. Канал может быть в нескольких группах',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        group: { type: 'string', description: 'Название или ID группы (list_groups)' },
+        channels: { type: 'array', items: { type: 'string' }, description: '@handle, channel ID или ссылки' },
+      },
+      required: ['group', 'channels'],
+    },
+  },
+  {
+    name: 'remove_from_group',
+    description: 'Убрать каналы из группы. Подписка остаётся',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        group: { type: 'string', description: 'Название или ID группы' },
+        channels: { type: 'array', items: { type: 'string' }, description: '@handle, channel ID или ссылки' },
+      },
+      required: ['group', 'channels'],
+    },
+  },
+  {
+    name: 'delete_group',
+    description: 'Удалить группу. Каналы остаются в подписках',
+    inputSchema: {
+      type: 'object',
+      properties: { group: { type: 'string', description: 'Название или ID группы' } },
+      required: ['group'],
+    },
   },
 
   // ----------- Профілі (браузерні сесії / Google-акаунти) -----------
@@ -821,6 +859,12 @@ function evalInputFromRow(v: any): VideoEvalInput {
   };
 }
 
+/** Група, якої немає: одразу показуємо наявні, щоб не довелось окремо питати list_groups */
+function groupNotFound(ref: string) {
+  const names = getGroups().map(g => g.name);
+  return err(`Group not found: ${ref}. ${names.length ? `Existing groups: ${names.join(', ')}` : 'There are no groups yet — use create_group'}`);
+}
+
 function buildBar(percent: number): string {
   const filled = Math.round(percent / 5);
   const empty  = 20 - filled;
@@ -885,7 +929,11 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
 
     case 'list_subscriptions': {
       const vis = args.visibility === 'all' ? undefined : args.visibility;
-      const channels = getChannels(vis);
+      const group = args.group ? findGroup(args.group) : undefined;
+      if (args.group && !group) return groupNotFound(args.group);
+      const channels = group
+        ? getGroupChannels(group.id).filter(c => !vis || c.visibility === vis)
+        : getChannels(vis);
       return ok({
         total: channels.length,
         channels: channels.map(c => ({
@@ -902,7 +950,13 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
     case 'get_feed': {
       const since = sinceOr(args.since, '1w');
       const type = args.type === 'all' ? undefined : args.type;
+      const group = args.group ? findGroup(args.group) : undefined;
+      if (args.group && !group) return groupNotFound(args.group);
       let videos = getNewVideos(since, type);
+      if (group) {
+        const inGroup = new Set(getGroupChannels(group.id).map(c => c.id));
+        videos = videos.filter((v: any) => inGroup.has(v.channel_id));
+      }
 
       if (args.visibility && args.visibility !== 'all') {
         videos = videos.filter((v: any) => v.channel_visibility === args.visibility);
@@ -1107,7 +1161,9 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
         if (!channel) return err(`Channel not found: ${args.channel}`);
         channelYoutubeId = channel.youtube_id;
       }
-      const d = buildDigest({ since: sinceOr(args.since, '1d'), channelYoutubeId });
+      const group = args.group ? findGroup(args.group) : undefined;
+      if (args.group && !group) return groupNotFound(args.group);
+      const d = buildDigest({ since: sinceOr(args.since, '1d'), channelYoutubeId, group });
       return ok(d);
     }
 
@@ -1307,6 +1363,7 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
       if (!st.isFile() || st.size > MAX_OPML_BYTES) return err(`Not a regular file up to 10 MB: ${resolved}`);
       const channels = parseOPML(fs.readFileSync(resolved, 'utf-8'));
       let imported = 0;
+      const newGroups: string[] = [];
       const failed: Array<{ channel: string; error: string }> = [];
       for (const ch of channels) {
         try {
@@ -1314,14 +1371,24 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
           if (!info) { failed.push({ channel: ch.name, error: 'channel not found' }); continue; }
           // Канал уже в архіві — видимість міняємо, лише якщо вона є у файлі
           const fallback = getChannel(info.youtube_id) ? undefined : args.default_visibility;
-          addChannel(info, ch.visibility ?? fallback, ch.notes);
+          const channelDbId = addChannel(info, ch.visibility ?? fallback, ch.notes);
           imported++;
+          if (args.include_groups === false) continue;
+          for (const g of ch.groups ?? []) {
+            let groupId = findGroupByName(g.name)?.id;
+            if (groupId === undefined) {
+              groupId = createGroup(g.name, g.visibility ?? args.default_visibility);
+              newGroups.push(g.name);
+            }
+            addChannelToGroup(groupId, channelDbId);
+          }
         } catch (e) {
           failed.push({ channel: ch.name, error: safeErrorMessage(e) });
         }
       }
       return ok({
         success: failed.length === 0, found: channels.length, imported,
+        ...(newGroups.length ? { groups_created: newGroups } : {}),
         ...(failed.length ? { failed: failed.length, errors: failed.slice(0, 20) } : {}),
       });
     }
@@ -1532,12 +1599,50 @@ export async function handleTool(name: string, rawArgs: any): Promise<any> {
     }
 
     case 'create_group': {
+      const same = findGroupByName(args.name);
+      if (same) return err(`Group already exists: ${same.name} (ID ${same.id})`);
       const id = createGroup(args.name, args.visibility || 'private');
       return ok({ success: true, group_id: id, name: args.name });
     }
 
     case 'list_groups': {
-      return ok({ groups: getGroups() });
+      return ok({
+        groups: getGroups().map(g => {
+          const members = getGroupChannels(g.id);
+          return { ...g, total: members.length, channels: members.map(c => ({ id: c.youtube_id, name: c.name, handle: c.handle })) };
+        }),
+      });
+    }
+
+    case 'add_to_group':
+    case 'remove_from_group': {
+      const group = findGroup(args.group);
+      if (!group) return groupNotFound(args.group);
+      const adding = name === 'add_to_group';
+      const changed: string[] = [], unchanged: string[] = [], notFound: string[] = [];
+      for (const ref of args.channels as string[]) {
+        const channel = findChannel(ref);
+        // Відписаний канал у групі не видно — додавати його туди немає сенсу
+        if (!channel || (adding && !channel.is_subscribed)) { notFound.push(ref); continue; }
+        const done = adding ? addChannelToGroup(group.id, channel.id) : removeChannelFromGroup(group.id, channel.id);
+        (done ? changed : unchanged).push(channel.name);
+      }
+      if (!changed.length && !unchanged.length) return err(`Not in subscriptions: ${notFound.join(', ')}`);
+      return ok({
+        success: notFound.length === 0, group: group.name,
+        [adding ? 'added' : 'removed']: changed,
+        ...(unchanged.length ? { [adding ? 'already_in_group' : 'not_in_group']: unchanged } : {}),
+        ...(notFound.length ? { not_in_subscriptions: notFound } : {}),
+        total: getGroupChannels(group.id).length,
+      });
+    }
+
+    case 'delete_group': {
+      const group = findGroup(args.group);
+      if (!group) return groupNotFound(args.group);
+      const total = getGroupChannels(group.id).length;
+      deleteGroup(group.id);
+      return ok({ success: true, group: group.name, channels_kept: total });
     }
 
     // ----------- Профілі -----------

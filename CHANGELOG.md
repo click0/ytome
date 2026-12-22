@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-22
+
+### Added
+- Групи каналів працюють: раніше групу можна було створити, але не додати до неї канал
+  - `add_to_group`, `remove_from_group`, `delete_group` — за назвою групи або ID
+  - фільтр `group` у `get_feed`, `list_subscriptions` і `digest`
+  - `list_groups` показує канали кожної групи
+  - `import_opml` робить групи з тек (Feedly, Inoreader, власний експорт);
+    `include_groups: false` — не робити
+
+### Changed
+- Shorts визначаються за правилом YouTube: до 3 хвилин, вертикальні або квадратні, завантажені з
+  15 жовтня 2024 (раніше — усе до 60 секунд). Пропорції віддає той самий запит `videos.list`, квота не
+  зростає. Горизонтальний ролик до хвилини більше не Short
+- Уже збережені відео до 3 хвилин перевіряються один раз під час найближчих перевірок каналів:
+  1 од. квоти на 50 відео, не більше 10 од. за раз
+- `create_group` відхиляє назву, яка вже є
+
+### Fixed
+- `export_json` публічних підписок містив назви приватних груп
+
 ## [1.0.0] - 2026-12-22
 
 Оновлення з 0.99: база оновиться сама під час старту (міграція 008), повернутися на 0.99 можна
@@ -299,7 +320,8 @@
 
 - Перший публічний реліз
 
-[Unreleased]: https://github.com/click0/ytome/compare/v1.0...HEAD
+[Unreleased]: https://github.com/click0/ytome/compare/v1.1...HEAD
+[1.1.0]: https://github.com/click0/ytome/compare/v1.0...v1.1
 [1.0.0]: https://github.com/click0/ytome/compare/v0.99.2...v1.0
 [0.99.2]: https://github.com/click0/ytome/compare/v0.99.1...v0.99.2
 [0.99.1]: https://github.com/click0/ytome/compare/v0.99...v0.99.1

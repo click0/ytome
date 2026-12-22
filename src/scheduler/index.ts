@@ -12,6 +12,7 @@ import { safeErrorMessage } from '../redact';
 import { ensureSchema } from '../db/schema';
 import { withLease } from '../db/lease';
 import { processSummaryQueue } from '../summary/index';
+import { recheckShorts } from './recheck-shorts';
 import { createLogger } from '../logger';
 import { envInt } from '../env';
 
@@ -153,6 +154,8 @@ async function checkAllChannelsLocked(): Promise<void> {
   if (quota.warning) {
     log.warn({ used: quota.used, limit: quota.limit, percent: quota.percent }, 'quota warning');
   }
+
+  await recheckShorts();
 
   const channels = getChannels();
   log.info({ totalChannels: channels.length, quotaRemaining: quota.remaining }, 'starting scheduled check');

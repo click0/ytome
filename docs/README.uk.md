@@ -235,14 +235,14 @@ Linux:    ~/.config/Claude/claude_desktop_config.json
 | Інструмент | Опис |
 |------------|------|
 | `subscribe` | Додати канал за `@handle` або channel ID. Параметри: `visibility` (private/public), `notes` |
-| `list_subscriptions` | Список підписок. Фільтр: `all` / `private` / `public` |
+| `list_subscriptions` | Список підписок. Фільтр: `all` / `private` / `public`, `group` |
 | `unsubscribe` | Видалити канал з підписок; його відео, транскрипти й файли лишаються в архіві |
 
 ### Стрічка
 
 | Інструмент | Опис |
 |------------|------|
-| `get_feed` | Нові відео/Shorts за період. Параметри: `since` ("12h","1d","1w","1m","1y" або дата ISO), `type` (video/short/all) |
+| `get_feed` | Нові відео/Shorts за період. Параметри: `since` ("12h","1d","1w","1m","1y" або дата ISO), `type` (video/short/all), `group` |
 | `mark_seen` | Позначити відео як переглянуте |
 | `sync` | Примусова перевірка. Без параметрів = усі канали |
 
@@ -273,7 +273,7 @@ Linux:    ~/.config/Claude/claude_desktop_config.json
 | `summarize_video` | TL;DR, ключові тези й розділи з посиланнями `[mm:ss]` за транскриптом; зберігається в архіві. `language`, `force` |
 | `summary_auto` | Увімкнути/вимкнути автопідсумки каналу — планувальник підсумовує нові відео після синхронізації |
 | `summary_run` | Обробити чергу автопідсумків зараз. `limit` |
-| `digest` | Markdown-дайджест нових відео з підсумками за каналами (`storage/exports/digests/`). `since`, `channel` |
+| `digest` | Markdown-дайджест нових відео з підсумками за каналами (`storage/exports/digests/`). `since`, `channel`, `group` |
 
 Підсумки йдуть через AI-балансувальник (`BALANCER_MODE`; підходить локальна Ollama), довгі відео — частинами (map-reduce).
 TL;DR видно в `get_feed`, підсумок потрапляє в опис `.nfo` медіабібліотеки. Shorts і відео коротші за
@@ -317,14 +317,16 @@ Whisper надсилає аудіо одному провайдеру й лиш�
 |------------|------|
 | `export_opml` | Експорт підписок у OPML (сумісний із RSS-рідерами) |
 | `export_json` | Експорт підписок у JSON. Параметр: `visibility` |
-| `import_opml` | Імпорт підписок з OPML-файлу |
+| `import_opml` | Імпорт підписок з OPML-файлу (ytome, Feedly, Inoreader…); теки стають групами (`include_groups: false` — не створювати) |
 
 ### Групи
 
 | Інструмент | Опис |
 |------------|------|
 | `create_group` | Створити групу каналів (`name`, `visibility`) |
-| `list_groups` | Список усіх груп |
+| `list_groups` | Групи й канали в кожній |
+| `add_to_group` / `remove_from_group` | Додати канали в групу чи прибрати з неї. Параметри: `group` (назва або ID), `channels` |
+| `delete_group` | Видалити групу; канали лишаються в підписках |
 
 ### Профілі (кілька Google-акаунтів)
 
@@ -454,4 +456,4 @@ npm run db:init      # Ініціалізація бази даних
 
 ---
 
-*ytome v1.0 · BSD 3-Clause License · Vladyslav V. Prodan · 2026*
+*ytome v1.1 · BSD 3-Clause License · Vladyslav V. Prodan · 2026*

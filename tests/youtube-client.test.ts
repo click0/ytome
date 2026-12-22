@@ -111,6 +111,26 @@ describe('getChannelInfo', () => {
     expect(params).toEqual([id, '@chan', '@UCLA', '@UCLA', id, '@канал', 'user:oldname', '@Custom']);
   });
 
+  it('Shorts: by the aspect ratio the player part returns, at no extra quota cost', async () => {
+    const v = (id: string, duration: string, player?: object, snippet: object = {}) =>
+      ({ ...apiVideo(id, { contentDetails: { duration }, snippet }), ...(player ? { player } : {}) });
+    const tall = { embedWidth: '405', embedHeight: '720' };
+    const wide = { embedWidth: '720', embedHeight: '405' };
+    yt.client.videos.list.mockResolvedValueOnce({ data: { items: [
+      v('tall3', 'PT2M59S', tall), v('square', 'PT3M', { embedWidth: '720', embedHeight: '720' }), v('tall4', 'PT3M1S', tall),
+      v('wide1', 'PT45S', wide), v('wide3', 'PT2M', wide), v('nosize', 'PT45S'), v('nosize3', 'PT2M'),
+      v('tagged', 'PT2M', undefined, { title: 'Wow #Shorts' }), v('old', 'PT2M', tall, { publishedAt: '2024-10-14T23:59:59Z' }),
+    ] } });
+    const ids = ['tall3', 'square', 'tall4', 'wide1', 'wide3', 'nosize', 'nosize3', 'tagged', 'old'];
+    const types = Object.fromEntries((await api.getVideosByIds(ids, 'UCx')).map(x => [x.youtube_id, x.type]));
+    expect(types).toEqual({
+      tall3: 'short', square: 'short', tall4: 'video', wide1: 'video', wide3: 'video',
+      nosize: 'short', nosize3: 'video', tagged: 'short', old: 'video',
+    });
+    expect(yt.client.videos.list.mock.calls[0][0]).toMatchObject({ part: expect.arrayContaining(['player']), maxWidth: 720, maxHeight: 720 });
+    expect(used()).toEqual({ 'videos.list': 1 });
+  });
+
   it('a stream longer than a day keeps its duration; an unknown duration is not a short', async () => {
     yt.client.videos.list.mockResolvedValueOnce({ data: { items: [
       apiVideo('d1', { contentDetails: { duration: 'P1DT2H3M4S' } }), apiVideo('d2', { contentDetails: { duration: 'P0D' } }),

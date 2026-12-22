@@ -24,6 +24,10 @@ const channelIdOrHandle = z.string().trim().min(1, 'channel is required');
 const visibility = z.enum(['private', 'public']);
 const since = z.string().refine(v => !v.trim() || parseSince(v) !== null, 'since: ISO date (2026-12-31) or a period like 12h, 3d, 2w, 1m, 1y');
 const filePath = z.string().max(4096).refine(v => !UNSAFE_FOR_OS.test(v), 'file path contains characters that are not allowed');
+/** Група: назва або ID; моделі надсилають ID і числом, і рядком */
+const groupRef = z.union([z.string(), z.number().int()]).transform(v => String(v).trim())
+  .refine(v => v !== '', 'group: name or ID is required');
+const groupFilter = z.union([z.string(), z.number().int()]).transform(v => String(v).trim() || undefined);
 const visibilityFilter = z.enum(['all', 'private', 'public']).default('all');
 
 // =============================================
@@ -38,6 +42,7 @@ export const subscribeSchema = z.object({
 
 export const listSubscriptionsSchema = z.object({
   visibility: visibilityFilter.optional(),
+  group:      groupFilter.optional(),
 });
 
 export const unsubscribeSchema = z.object({
@@ -52,6 +57,7 @@ export const getFeedSchema = z.object({
   since:       since.optional(),
   type:        z.enum(['all', 'video', 'short']).default('all').optional(),
   visibility:  visibilityFilter.optional(),
+  group:       groupFilter.optional(),
   unseen_only: z.boolean().default(false).optional(),
 });
 
@@ -140,6 +146,14 @@ export const createGroupSchema = z.object({
 
 export const listGroupsSchema = z.object({});
 
+const groupMembersSchema = z.object({
+  group:    groupRef,
+  channels: z.array(channelIdOrHandle).min(1, 'channels: at least one channel').max(200),
+});
+export const addToGroupSchema = groupMembersSchema;
+export const removeFromGroupSchema = groupMembersSchema;
+export const deleteGroupSchema = z.object({ group: groupRef });
+
 // =============================================
 // Експорт / Імпорт
 // =============================================
@@ -156,6 +170,7 @@ export const exportJsonSchema = z.object({
 export const importOpmlSchema = z.object({
   file_path:          filePath.min(1, 'file_path is required'),
   default_visibility: z.enum(['private', 'public']).default('private').optional(),
+  include_groups:     z.boolean().default(true).optional(),
 });
 
 // =============================================
@@ -394,6 +409,7 @@ export const summaryRunSchema = z.object({
 export const digestSchema = z.object({
   since:   since.optional(),
   channel: z.string().optional(),
+  group:   groupFilter.optional(),
 });
 
 export const transcribeAudioSchema = z.object({
@@ -428,6 +444,9 @@ export const SCHEMAS: Record<string, z.ZodType> = {
   sync:               syncSchema,
   create_group:       createGroupSchema,
   list_groups:        listGroupsSchema,
+  add_to_group:       addToGroupSchema,
+  remove_from_group:  removeFromGroupSchema,
+  delete_group:       deleteGroupSchema,
   export_opml:        exportOpmlSchema,
   export_json:        exportJsonSchema,
   import_opml:        importOpmlSchema,

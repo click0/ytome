@@ -63,6 +63,8 @@ beforeAll(async () => {
   evaluation = await import('../src/evaluation/index');
   const db = init.getDb();
   const ch = seedChannel(db, { youtube_id: 'UC_x5XG1OV2P6uZZ5FSM9Ttw', name: 'Chan', handle: '@chan', visibility: 'public' });
+  const q = await import('../src/db/queries');
+  q.addChannelToGroup(q.createGroup('Tech'), ch);
   seedVideo(db, ch, { youtube_id: 'aaaaaaaaaaa', title: 'One', published_at: '2026-12-01T00:00:00Z', description: 'React tutorial' });
 });
 afterAll(() => cleanup(tmp, () => init.closeDb()));
@@ -70,7 +72,7 @@ afterAll(() => cleanup(tmp, () => init.closeDb()));
 // Значення, які модель справді надсилає, і ті, на яких ламається код
 const nasty = fc.oneof(
   fc.string({ unit: 'binary', maxLength: 40 }),
-  fc.constantFrom('', ' ', '0', '-1', 'null', '%', '_', "'", '"', '\\', '../../etc/passwd', '@', '@chan', '@CHAN', 'UC', 'UCLA',
+  fc.constantFrom('', ' ', '0', '-1', 'null', '%', '_', "'", '"', '\\', '../../etc/passwd', '@', '@chan', '@CHAN', 'tech', '1', 'UC', 'UCLA',
     'UC_x5XG1OV2P6uZZ5FSM9Ttw', 'https://www.youtube.com/@chan', 'https://www.youtube.com/%', '1d', '2w', '0h', '9999y',
     '2026-12-31', '2026-02-31', '2026-13-01', 'tomorrow', 'uk', 'pt-BR', 'aaaaaaaaaaa', 'bbbbbbbbbbb',
     'https://youtu.be/aaaaaaaaaaa', 'http://u:p@1.2.3.4:8080', 'socks4://h', 'http://', 'PL123'),

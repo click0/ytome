@@ -337,6 +337,27 @@ describe('export / import', () => {
       success: false, found: 2, imported: 1, failed: 1, errors: [{ channel: 'Broken', error: 'api down' }],
     });
   });
+
+  it('import_opml: folders become groups; an existing group is reused; include_groups: false skips them', async () => {
+    m.getChannelInfo.mockImplementation(async (id: string) => ({ youtube_id: id, name: id }));
+    const id = (n: number) => `UC${String(n).padStart(22, '0')}`;
+    const feed = (n: number) => `<outline text="F${n}" xmlUrl="https://www.youtube.com/feeds/videos.xml?channel_id=${id(n)}"/>`;
+    const file = path.join(tmp, 'feedly.opml');
+    // тека "1" — назва, а не ID групи
+    fs.writeFileSync(file, `<opml><body><outline text="Tech">${feed(1)}${feed(2)}</outline>` +
+      `<outline text="1" visibility="public">${feed(2)}</outline>${feed(3)}</body></opml>`);
+
+    expect((await call('import_opml', { file_path: file, include_groups: false })).data).toEqual({ success: true, found: 3, imported: 3 });
+    expect((await call('list_groups')).data.groups).toEqual([]);
+
+    await call('create_group', { name: 'tech' });
+    expect((await call('import_opml', { file_path: file })).data).toEqual({ success: true, found: 3, imported: 3, groups_created: ['1'] });
+    const groups = (await call('list_groups')).data.groups.map((g: any) => [g.name, g.visibility, g.channels.map((c: any) => c.id)]);
+    expect(groups).toEqual([['1', 'public', [id(2)]], ['tech', 'private', [id(1), id(2)]]]);
+
+    for (const g of ['tech', '1']) await call('delete_group', { group: g });
+    init.getDb().prepare("DELETE FROM channels WHERE youtube_id LIKE 'UC0000%'").run();
+  });
 });
 
 describe('AI and evaluation', () => {
@@ -420,10 +441,53 @@ describe('proxies, filters, quota, groups', () => {
     expect((await call('quota_status')).data.breakdown_today).toBeUndefined();
   });
 
-  it('create_group / list_groups', async () => {
-    const g = await call('create_group', { name: 'News', visibility: 'public' });
-    expect(g.data).toMatchObject({ success: true, name: 'News' });
-    expect((await call('list_groups')).data.groups.map((x: any) => x.name)).toContain('News');
+  it('groups: create, fill, filter by group, delete', async () => {
+    const db = init.getDb();
+    const id = seedChannel(db, { youtube_id: 'UCgrp', name: 'Grouped', handle: '@grouped' });
+    seedVideo(db, id, { youtube_id: 'vidGrp00001', title: 'In group', published_at: ago(0.5) });
+
+    const g = await call('create_group', { name: 'Новини', visibility: 'public' });
+    expect(g.data).toMatchObject({ success: true, name: 'Новини' });
+    expect((await call('create_group', { name: ' новини ' })).error).toMatch(/already exists: Новини/);
+
+    // назва в будь-якому регістрі або ID — рядком чи числом
+    expect((await call('add_to_group', { group: 'НОВИНИ', channels: ['@Grouped', 'https://youtube.com/@alpha', '@nobody'] })).data).toEqual({
+      success: false, group: 'Новини', added: ['Grouped', 'Alpha'], not_in_subscriptions: ['@nobody'], total: 2,
+    });
+    expect((await call('add_to_group', { group: g.data.group_id, channels: ['@grouped'] })).data)
+      .toEqual({ success: true, group: 'Новини', added: [], already_in_group: ['Grouped'], total: 2 });
+    expect((await call('add_to_group', { group: 'Новини', channels: ['@nobody'] })).error).toMatch(/Not in subscriptions: @nobody/);
+    expect((await call('add_to_group', { group: 'Спорт', channels: ['@alpha'] })).error).toMatch(/Group not found: Спорт\. Existing groups: Новини/);
+
+    expect((await call('list_groups')).data.groups).toEqual([
+      expect.objectContaining({ name: 'Новини', total: 2, channels: [expect.objectContaining({ id: 'UCalpha' }), { id: 'UCgrp', name: 'Grouped', handle: '@grouped' }] }),
+    ]);
+    const group = String(g.data.group_id);
+    expect((await call('list_subscriptions', { group })).data.channels.map((c: any) => c.id)).toEqual(['UCalpha', 'UCgrp']);
+    expect((await call('list_subscriptions', { group, visibility: 'private' })).data.channels.every((c: any) => c.visibility === 'private')).toBe(true);
+    expect((await call('list_subscriptions', { group: 'Спорт' })).error).toMatch(/Group not found/);
+
+    await call('remove_from_group', { group, channels: ['UCalpha'] });
+    expect((await call('get_feed', { since: '1y', group })).data.videos.map((v: any) => v.id)).toEqual(['vidGrp00001']);
+    const d = (await call('digest', { since: '1y', group })).data;
+    expect(d).toMatchObject({ videos: 1, channels: 1, path: expect.stringMatching(/-group-\d+\.md$/) });
+    expect(d.markdown).toMatch(/^# Дайджест .* — Новини/);
+    expect((await call('get_feed', { group: 'Спорт' })).error).toMatch(/Group not found/);
+    expect((await call('digest', { group: 'Спорт' })).error).toMatch(/Group not found/);
+
+    // відписаного в групі не видно, повторна підписка повертає його на місце
+    await call('unsubscribe', { channel: '@grouped' });
+    expect((await call('list_groups')).data.groups[0].total).toBe(0);
+    expect((await call('add_to_group', { group, channels: ['@grouped'] })).error).toMatch(/Not in subscriptions/);
+    m.getChannelInfo.mockResolvedValueOnce({ youtube_id: 'UCgrp', name: 'Grouped', handle: '@grouped' });
+    await call('subscribe', { channel: '@grouped' });
+
+    expect((await call('delete_group', { group })).data).toEqual({ success: true, group: 'Новини', channels_kept: 1 });
+    expect((await call('list_groups')).data.groups).toEqual([]);
+    expect((await call('delete_group', { group })).error).toMatch(/There are no groups yet/);
+    expect((await call('list_subscriptions')).data.channels.map((c: any) => c.id)).toContain('UCgrp');
+    db.prepare("DELETE FROM videos WHERE youtube_id = 'vidGrp00001'").run();
+    db.prepare("DELETE FROM channels WHERE youtube_id = 'UCgrp'").run();
   });
 
   it('sync: one channel by id or handle, unknown channel, all channels', async () => {

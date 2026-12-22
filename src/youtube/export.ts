@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { getChannels, getGroups, getGroupMemberships } from '../db/queries';
+import { getChannels, getGroups, getGroupChannels } from '../db/queries';
 import { decodeEntities, escapeXmlAttr } from '../text';
 
 const STORAGE_PATH = process.env.STORAGE_PATH || './storage';
@@ -32,14 +32,6 @@ export function exportOPML(options: {
   const groups   = includeGroups ? getGroups() : [];
 
   const now = new Date().toUTCString();
-
-  // Карта: channelId → назви груп
-  const channelGroupMap = new Map<number, string[]>();
-  if (includeGroups) {
-    for (const m of getGroupMemberships()) {
-      channelGroupMap.set(m.channel_id, [...(channelGroupMap.get(m.channel_id) || []), m.group_name]);
-    }
-  }
 
   // Генерируем OPML
   function channelOutline(ch: any): string {
@@ -74,11 +66,12 @@ export function exportOPML(options: {
     const groupBlocks = groups
       .filter(g => visibility === 'all' || g.visibility === visibility)
       .map(g => {
-        const members = channels.filter((ch: any) => channelGroupMap.get(ch.id)?.includes(g.name));
+        const inGroup = new Set(getGroupChannels(g.id).map(ch => ch.id));
+        const members = channels.filter((ch: any) => inGroup.has(ch.id));
         if (members.length === 0) return '';
         members.forEach((ch: any) => groupedChannelIds.add(ch.id));
         return [
-          `  <outline text="${escapeXmlAttr(g.name)}" title="${escapeXmlAttr(g.name)}">`,
+          `  <outline text="${escapeXmlAttr(g.name)}" title="${escapeXmlAttr(g.name)}" visibility="${g.visibility}">`,
           ...members.map(channelOutline),
           `  </outline>`,
         ].join('\n');
@@ -128,7 +121,9 @@ export function exportJSON(options: {
 
   const { visibility = 'all' } = options;
   const channels = getChannels(visibility === 'all' ? undefined : visibility);
-  const groups   = getGroups();
+  // Назва приватної групи не повинна потрапити в експорт публічних підписок
+  const groups   = getGroups().filter((g: any) => visibility === 'all' || g.visibility === visibility);
+  const exported = new Set(channels.map((ch: any) => ch.id));
 
   const payload = {
     exported_at:   new Date().toISOString(),
@@ -148,6 +143,7 @@ export function exportJSON(options: {
       id:         g.id,
       name:       g.name,
       visibility: g.visibility,
+      channels:   getGroupChannels(g.id).filter(ch => exported.has(ch.id)).map(ch => ch.youtube_id),
     })),
   };
 
@@ -176,38 +172,66 @@ function readAttributes(xml: string, from: number): { attrs: Map<string, string>
   return { attrs, end };
 }
 
-/**
- * Канали з OPML: власний експорт ytome (youtubeId) і файли RSS-читачів (Feedly,
- * Inoreader, NewsBlur) — у них ID каналу лише в адресі фіду. Канал із кількох
- * груп — один раз: кожен зайвий коштував би одиницю квоти при імпорті.
- */
-export function parseOPML(content: string): Array<{
+export interface OpmlGroup {
+  name: string;
+  visibility?: 'public' | 'private';
+}
+
+export interface OpmlChannel {
   youtube_id: string;
   handle?: string;
   name: string;
   visibility?: 'public' | 'private';
   notes?: string;
-}> {
-  const results = new Map<string, ReturnType<typeof parseOPML>[number]>();
-  const tag = /<outline(?=\s)/gi;
+  groups?: OpmlGroup[];
+}
 
-  while (tag.exec(content) !== null) {
+/**
+ * Канали з OPML: власний експорт ytome (youtubeId) і файли RSS-читачів (Feedly,
+ * Inoreader, NewsBlur) — у них ID каналу лише в адресі фіду. Канал із кількох
+ * груп — один раз, з усіма групами: кожен зайвий коштував би одиницю квоти при імпорті.
+ * Група — найближча тека, в якій лежить канал.
+ */
+export function parseOPML(content: string): OpmlChannel[] {
+  const results = new Map<string, OpmlChannel>();
+  const tag = /<(\/?)outline(?=[\s>/])/gi;
+  const selfClosing = /\s*\//y;
+  const folders: Array<OpmlGroup | undefined> = [];    // відкриті <outline>: тека, що діє всередині
+  const visibilityOf = (attrs: Map<string, string>) => {
+    const v = attrs.get('visibility');
+    return v === 'public' || v === 'private' ? v : undefined;
+  };
+
+  for (let m = tag.exec(content); m; m = tag.exec(content)) {
+    if (m[1]) { folders.pop(); continue; }
     const { attrs, end } = readAttributes(content, tag.lastIndex);
-    tag.lastIndex = Math.max(end, tag.lastIndex);
+    tag.lastIndex = end;
+    const folder = folders[folders.length - 1];
 
     const id = attrs.get('youtubeid')
       || attrs.get('xmlurl')?.match(/[?&]channel_id=(UC[\w-]{22})(?![\w-])/)?.[1]
       || attrs.get('htmlurl')?.match(/youtube\.com\/channel\/(UC[\w-]{22})(?![\w-])/)?.[1];
-    if (!id || results.has(id)) continue;
 
-    const visibility = attrs.get('visibility');
+    selfClosing.lastIndex = end;
+    if (!selfClosing.test(content)) {
+      const name = id ? '' : (attrs.get('text') || attrs.get('title') || '').trim();
+      folders.push(name ? { name, visibility: visibilityOf(attrs) } : folder);
+    }
+    if (!id) continue;
+
+    const known = results.get(id);
+    if (known) {
+      if (folder && !known.groups?.some(g => g.name === folder.name)) known.groups = [...(known.groups ?? []), folder];
+      continue;
+    }
     results.set(id, {
       youtube_id: id,
       handle:     attrs.get('handle'),
       name:       attrs.get('text') || attrs.get('title') || 'Unknown',
       // без атрибута — undefined: тоді import_opml застосує default_visibility
-      visibility: visibility === 'public' || visibility === 'private' ? visibility : undefined,
+      visibility: visibilityOf(attrs),
       notes:      attrs.get('notes') || undefined,
+      groups:     folder ? [folder] : undefined,
     });
   }
 
