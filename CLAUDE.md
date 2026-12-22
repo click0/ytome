@@ -21,6 +21,7 @@ npm test
 - **Cache**: `src/cache/` — offline-first resolver (DB → files → network)
 - **Filters**: `src/filters/` — whitelist/blacklist engine
 - **Scheduler**: `src/scheduler/` — cron-based channel checking; RSS detection (`src/youtube/rss.ts`) for already-synced channels, `search.list` only for first sync
+- **Quota**: `src/db/quota.ts` — two daily limits (since 2026-06-01): 10,000 shared units and, separately, 100 `search.list` calls. Everything is computed from `quota_log`; `quota_daily` is only kept so older versions can open the DB
 - **Transcripts**: `fetchTranscript` in `src/youtube/api.ts` throws `TranscriptUnavailableError` with a reason (`src/youtube/transcript-errors.ts`); fetch hooks must return Response-like objects (ok/status/text/json); `src/export/transcript.ts` writes `.txt`
 - **Whisper**: `src/youtube/whisper.ts` — audio via yt-dlp → ffmpeg 10-min chunks → Groq/OpenAI `verbose_json`; last step of `fetchTranscript` for `no_captions` only when `WHISPER_PROVIDER` allows it (default `off` = only the explicit `transcribe_audio` tool); never re-sends audio to a second provider
 - **Text helpers**: `src/text.ts` (entity decoding, XML escaping, truncation that keeps surrogate pairs), `src/env.ts` (`envInt()` for every numeric `.env` value — bare `parseInt` turns a typo into NaN, which switches limits off), `src/db/time.ts` (`parseSince`, `parseIsoDate`), `src/youtube/duration.ts`, `src/youtube/ids.ts` (`parseChannelRef`), `src/ai/json.ts` (`parseJsonReply`) — use these, don't write another regex

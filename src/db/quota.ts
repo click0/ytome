@@ -3,11 +3,14 @@ import { getDb } from './init';
 // =============================================
 // Вартість операцій YouTube Data API v3
 // https://developers.google.com/youtube/v3/determine_quota_cost
+//
+// З 1 червня 2026 search.list має власний ліміт — 100 викликів на день — і
+// не витрачає спільні 10 000 одиниць. Решта методів ділить спільний ліміт.
 // =============================================
 
 export const QUOTA_COSTS = {
-  // search.list — найдорожча операція
-  'search.list':            100,
+  // search.list — 1 виклик із 100 (окремий ліміт)
+  'search.list':            1,
 
   // videos.list — дешева, batch до 50 відео за раз
   'videos.list':            1,
@@ -28,6 +31,12 @@ export const QUOTA_COSTS = {
 export type QuotaOperation = keyof typeof QUOTA_COSTS;
 
 export const DAILY_QUOTA_LIMIT = 10_000;
+export const DAILY_SEARCH_LIMIT = 100;
+
+// Старі записи пошуку мають по 100 одиниць, тож рахуємо виклики, а не units
+const UNITS  = "CASE operation WHEN 'search.list' THEN 1 ELSE units END";
+const SHARED = "COALESCE(SUM(CASE operation WHEN 'search.list' THEN 0 ELSE units END), 0)";
+const SEARCH = "COALESCE(SUM(operation = 'search.list'), 0)";
 
 // =============================================
 // Схема таблиці (додається в migrate-003)
@@ -38,7 +47,7 @@ export function createQuotaTable(): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS quota_log (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
-      date        TEXT    NOT NULL,              -- YYYY-MM-DD (UTC)
+      date        TEXT    NOT NULL,              -- YYYY-MM-DD (PT, див. quotaDay)
       operation   TEXT    NOT NULL,              -- search.list, videos.list, ...
       units       INTEGER NOT NULL,              -- скільки одиниць витрачено
       context     TEXT,                          -- channel_id / video_id / etc
@@ -47,8 +56,10 @@ export function createQuotaTable(): void {
 
     CREATE INDEX IF NOT EXISTS idx_quota_date ON quota_log(date);
 
+    -- Не використовується: усе рахується з quota_log. Лишається, щоб нову базу
+    -- могла відкрити й старіша версія
     CREATE TABLE IF NOT EXISTS quota_daily (
-      date        TEXT PRIMARY KEY,              -- YYYY-MM-DD (UTC)
+      date        TEXT PRIMARY KEY,
       total_used  INTEGER NOT NULL DEFAULT 0,
       updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
@@ -59,66 +70,47 @@ export function createQuotaTable(): void {
 // Запис використання квоти
 // =============================================
 
-export function trackQuota(
-  operation: QuotaOperation,
-  context?: string,
-  multiplier = 1                               // для batch операцій
-): number {
-  const cost  = QUOTA_COSTS[operation] * multiplier;
-  const today = utcDate();
-  const db    = getDb();
-
-  // Детальний лог
-  db.prepare(`
+export function trackQuota(operation: QuotaOperation, context?: string): void {
+  getDb().prepare(`
     INSERT INTO quota_log (date, operation, units, context)
     VALUES (?, ?, ?, ?)
-  `).run(today, operation, cost, context || null);
-
-  // Денний агрегат
-  db.prepare(`
-    INSERT INTO quota_daily (date, total_used, updated_at)
-    VALUES (?, ?, CURRENT_TIMESTAMP)
-    ON CONFLICT(date) DO UPDATE SET
-      total_used = total_used + excluded.total_used,
-      updated_at = CURRENT_TIMESTAMP
-  `).run(today, cost);
-
-  return cost;
+  `).run(quotaDay(), operation, QUOTA_COSTS[operation], context || null);
 }
 
 // =============================================
 // Перевірка залишку квоти
 // =============================================
 
-export function getQuotaStatus(): {
-  date: string;
+export interface QuotaBucket {
   used: number;
   remaining: number;
   limit: number;
   percent: number;
-  warning: boolean;       // > 80%
-  critical: boolean;      // > 95%
-} {
-  const today = utcDate();
-  const db    = getDb();
+  warning: boolean;       // >= 80%
+  critical: boolean;      // >= 95%
+}
 
-  const row = db.prepare(
-    'SELECT total_used FROM quota_daily WHERE date = ?'
-  ).get(today) as any;
-
-
-  const used      = row?.total_used ?? 0;
-  const remaining = Math.max(0, DAILY_QUOTA_LIMIT - used);
-  const percent   = Math.round((used / DAILY_QUOTA_LIMIT) * 100);
-
+function bucket(used: number, limit: number): QuotaBucket {
+  const percent = Math.round((used / limit) * 100);
   return {
-    date:      today,
-    used,
-    remaining,
-    limit:     DAILY_QUOTA_LIMIT,
-    percent,
+    used, limit, percent,
+    remaining: Math.max(0, limit - used),
     warning:   percent >= 80,
     critical:  percent >= 95,
+  };
+}
+
+/** Спільний ліміт одиниць і окремо (search) — виклики search.list */
+export function getQuotaStatus(): QuotaBucket & { date: string; search: QuotaBucket } {
+  const date = quotaDay();
+  const row = getDb().prepare(
+    `SELECT ${SHARED} AS used, ${SEARCH} AS searches FROM quota_log WHERE date = ?`
+  ).get(date) as { used: number; searches: number };
+
+  return {
+    date,
+    ...bucket(row.used, DAILY_QUOTA_LIMIT),
+    search: bucket(row.searches, DAILY_SEARCH_LIMIT),
   };
 }
 
@@ -126,20 +118,19 @@ export function getQuotaStatus(): {
 // Перевірка перед операцією
 // =============================================
 
-export function canAfford(operation: QuotaOperation, multiplier = 1): boolean {
-  const cost   = QUOTA_COSTS[operation] * multiplier;
+export function canAfford(operation: QuotaOperation): boolean {
   const status = getQuotaStatus();
-  return status.remaining >= cost;
+  const { remaining } = operation === 'search.list' ? status.search : status;
+  return remaining >= QUOTA_COSTS[operation];
 }
 
-export function assertQuota(operation: QuotaOperation, multiplier = 1): void {
-  if (!canAfford(operation, multiplier)) {
-    const status = getQuotaStatus();
-    throw new Error(
-      `YouTube API quota exceeded for today (${status.used}/${status.limit} units used). ` +
-      `Resets at midnight Pacific time. Operation "${operation}" requires ${QUOTA_COSTS[operation] * multiplier} units.`
-    );
-  }
+export function assertQuota(operation: QuotaOperation): void {
+  if (canAfford(operation)) return;
+  const status = getQuotaStatus();
+  const spent = operation === 'search.list'
+    ? `${status.search.used}/${status.search.limit} search.list calls`
+    : `${status.used}/${status.limit} units`;
+  throw new Error(`YouTube API quota exceeded for today (${spent} used). Resets at midnight Pacific time.`);
 }
 
 // =============================================
@@ -148,21 +139,23 @@ export function assertQuota(operation: QuotaOperation, multiplier = 1): void {
 
 export function getQuotaHistory(days = 7): Array<{
   date: string;
-  total_used: number;
+  total_used: number;     // спільні одиниці, без пошуку
   percent: number;
+  searches: number;       // виклики search.list
 }> {
-  const db   = getDb();
-  const rows = db.prepare(`
-    SELECT date, total_used
-    FROM quota_daily
+  const rows = getDb().prepare(`
+    SELECT date, ${SHARED} AS total_used, ${SEARCH} AS searches
+    FROM quota_log
     WHERE date >= date('now', ?)
+    GROUP BY date
     ORDER BY date DESC
-  `).all(`-${days} days`) as any[];
+  `).all(`-${days} days`) as Array<{ date: string; total_used: number; searches: number }>;
 
   return rows.map(r => ({
     date:       r.date,
     total_used: r.total_used,
-    percent:    Math.round((r.total_used / DAILY_QUOTA_LIMIT) * 100),
+    percent:    bucket(r.total_used, DAILY_QUOTA_LIMIT).percent,
+    searches:   r.searches,
   }));
 }
 
@@ -171,21 +164,16 @@ export function getQuotaBreakdown(date?: string): Array<{
   calls: number;
   total_units: number;
 }> {
-  const db  = getDb();
-  const day = date || utcDate();
-
-  const rows = db.prepare(`
+  return getDb().prepare(`
     SELECT
       operation,
-      COUNT(*)      AS calls,
-      SUM(units)    AS total_units
+      COUNT(*)        AS calls,
+      SUM(${UNITS})   AS total_units
     FROM quota_log
     WHERE date = ?
     GROUP BY operation
-    ORDER BY total_units DESC
-  `).all(day) as any[];
-
-  return rows;
+    ORDER BY total_units DESC, operation
+  `).all(date || quotaDay()) as Array<{ operation: string; calls: number; total_units: number }>;
 }
 
 // =============================================
@@ -200,8 +188,4 @@ export function quotaDay(now = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(now);   // YYYY-MM-DD
-}
-
-function utcDate(): string {
-  return quotaDay();
 }

@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { useTempStorage, initTestDb, seedChannel, seedVideo, cleanup } from './helpers/temp-db';
+import { useTempStorage, initTestDb, seedChannel, seedVideo, cleanup, spendQuota } from './helpers/temp-db';
 
 const m = vi.hoisted(() => ({
   getChannelInfo: vi.fn(),
@@ -431,13 +431,16 @@ describe('proxies, filters, quota, groups', () => {
   });
 
   it('quota_status shows usage, bar and optional breakdown', async () => {
-    const { trackQuota } = await import('../src/db/quota');
-    trackQuota('search.list', undefined, 85);
+    await spendQuota({ units: 8500, searches: 96 });
     const r = await call('quota_status', { breakdown: true, history_days: 3 });
     expect(r.data.today).toMatchObject({ used: 8500, percent: '85%', status: '🟡 увага' });
     expect(r.data.today.bar).toMatch(/^🟡 \[█{17}░{3}\] 85%$/);
-    expect(r.data.breakdown_today).toEqual([{ operation: 'search.list', calls: 1, total_units: 8500 }]);
-    expect(r.data.costs_reference['search.list']).toBe(100);
+    expect(r.data.today.search).toMatchObject({ used: 96, remaining: 4, limit: 100, percent: '96%', status: '🔴 критично' });
+    expect(r.data.history).toEqual([{ date: r.data.today.date, total_used: 8500, percent: 85, searches: 96 }]);
+    expect(r.data.breakdown_today).toEqual([
+      { operation: 'videos.list', calls: 1, total_units: 8500 }, { operation: 'search.list', calls: 96, total_units: 96 },
+    ]);
+    expect(r.data.costs_reference['search.list']).toBe(1);
     expect((await call('quota_status')).data.breakdown_today).toBeUndefined();
   });
 

@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { useTempStorage, initTestDb, cleanup } from './helpers/temp-db';
+import { useTempStorage, initTestDb, cleanup, spendQuota } from './helpers/temp-db';
 
 const m = vi.hoisted(() => ({
   ytdlpVersion: '2026.09.01' as string | null,
@@ -128,12 +128,19 @@ describe('doctor', () => {
   });
 
   it('quota near the limit', async () => {
-    const { trackQuota } = await import('../src/db/quota');
-    trackQuota('search.list', undefined, 85);
+    const { getDb } = init;
+    await spendQuota({ units: 8500 });
     expect(byArea(await d.runDoctor(), 'quota').status).toBe('warn');
-    trackQuota('search.list', undefined, 11);
+    await spendQuota({ units: 1100 });
     expect(byArea(await d.runDoctor(), 'quota').status).toBe('error');
-    init.getDb().exec('DELETE FROM quota_log; DELETE FROM quota_daily;');
+
+    // пошук скінчився — синхронізація працює, чекають лише нові канали
+    getDb().exec('DELETE FROM quota_log');
+    await spendQuota({ searches: 80 });
+    expect(byArea(await d.runDoctor(), 'quota')).toMatchObject({ status: 'warn', message: expect.stringMatching(/0\/10000 \(0%\), пошук 80\/100$/) });
+    await spendQuota({ searches: 20 });
+    expect(byArea(await d.runDoctor(), 'quota')).toMatchObject({ status: 'warn', message: expect.stringMatching(/нові канали/) });
+    init.getDb().exec('DELETE FROM quota_log;');
   });
 
   it('profiles: valid, expiring, expired and broken cookies', async () => {

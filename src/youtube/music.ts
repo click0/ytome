@@ -114,7 +114,7 @@ async function enrichDurations(tracks: MusicTrackInfo[]): Promise<void> {
       part: ['contentDetails'],
       id: batch.map(t => t.video_youtube_id),
     });
-    trackQuota('videos.list', undefined, 1);
+    trackQuota('videos.list');
 
     const durations = new Map(
       (res.data.items || []).map(v => [v.id, parseIsoDuration(v.contentDetails?.duration)])

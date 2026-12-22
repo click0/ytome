@@ -67,7 +67,7 @@ Verify: `node -v` (should show v20+) and `npm -v` (should show v9+).
 ## 2. YouTube API Key
 
 The API key is used for fetching video metadata and comments.  
-**Free quota: 10,000 units/day** — sufficient for monitoring dozens of channels.
+**Free quota: 10,000 units/day** plus 100 `search.list` calls/day — sufficient for monitoring hundreds of channels.
 
 ### 2.1 Create a Google Cloud Project
 
@@ -90,12 +90,12 @@ The API key is used for fetching video metadata and comments.
 
 | Operation | Cost (units) |
 |-----------|-------------|
-| Get channel video list | 100 |
+| First sync of a channel (`search.list`) | separate limit: **100 calls/day**, 1 call per 50 videos |
 | Video details (batch) | 1 |
 | Comments (50 per request) | 1 |
 | Channel info | 1 |
 | Transcripts (subtitles) | **0** — fetched directly, no API key needed |
-| New-video check per channel | **~1** — via free RSS feed + `videos.list` (first sync uses `search.list`, 100) |
+| New-video check per channel | **~1** — via free RSS feed + `videos.list` |
 
 ---
 
@@ -253,7 +253,7 @@ Route AI requests through any OpenAI-compatible router via `AI_PROXY_URL` in `.e
 | `export_transcript` | Save a transcript to `storage/exports/transcripts/<id>.txt` (title, channel, link; `timestamps: true` for `[mm:ss]` lines). Works for videos outside the archive |
 | `analyze_transcript` | Transcript + AI analysis (summary / key_points / quotes / full) |
 | `transcribe_audio` | No captions? Download the audio and transcribe it with Whisper (Groq `whisper-large-v3`, free tier, or OpenAI). Timecoded, saved as the video's transcript. Needs ffmpeg |
-| `search_videos` | Search YouTube via yt-dlp — no API key, no quota (`search.list` costs 100 units). Marks videos already in the archive |
+| `search_videos` | Search YouTube via yt-dlp — no API key, no quota (`search.list` is limited to 100 calls a day). Marks videos already in the archive |
 | `get_comments` | Top comments. Params: `limit`, `owner_only`. Cached locally |
 | `download` | Download via yt-dlp. `format`: audio / video / video_hd |
 
@@ -337,7 +337,7 @@ re-sent to a second provider.
 | `import_opml` | Import from an OPML file (ytome, Feedly, Inoreader…); folders become groups |
 | `create_group` / `list_groups` / `delete_group` | Channel groups; deleting one keeps its channels |
 | `add_to_group` / `remove_from_group` | Put channels into a group or take them out. Params: `group` (name or ID), `channels` |
-| `quota_status` | YouTube API quota for today with history |
+| `quota_status` | YouTube API quota for today with history: shared units and `search.list` calls |
 
 > If a transcript can't be fetched, the error says why: `blocked` (YouTube rejects this IP —
 > "confirm you're not a bot"; use a profile with cookies.txt or a proxy), `login_required`,

@@ -4,7 +4,7 @@
  * YouTube API та RSS підмінено, БД справжня.
  */
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach, onTestFinished } from 'vitest';
-import { useTempStorage, initTestDb, cleanup } from './helpers/temp-db';
+import { useTempStorage, initTestDb, cleanup, spendQuota } from './helpers/temp-db';
 
 const net = vi.hoisted(() => ({
   getChannelVideos: vi.fn(),
@@ -160,7 +160,7 @@ describe('checkChannel', () => {
 describe('checkAllChannels', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
-    init.getDb().exec('DELETE FROM quota_log; DELETE FROM quota_daily;');
+    init.getDb().exec('DELETE FROM quota_log;');
   });
   afterEach(() => vi.useRealTimers());
 
@@ -181,19 +181,35 @@ describe('checkAllChannels', () => {
   });
 
   it('skips the run at critical quota', async () => {
-    quota.trackQuota('search.list', undefined, 96);
+    await spendQuota({ units: 9600 });
     await runAll();
     expect(net.fetchChannelFeed).not.toHaveBeenCalled();
     expect(net.getChannelVideos).not.toHaveBeenCalled();
   });
 
-  it('stops when the remaining quota cannot pay for the next channel', async () => {
-    quota.trackQuota('search.list', undefined, 94);
-    quota.trackQuota('videos.list', undefined, 550); // 9950 — RSS-канал ще можна, search.list (100) — ні
+  it('100 searches used up: new channels wait, the rest are still checked', async () => {
+    q.addChannel({ youtube_id: 'UCa', name: 'A new one' } as any);      // обидва за абеткою перед UCs
+    q.addChannel({ youtube_id: 'UCb', name: 'B new one' } as any);
+    await spendQuota({ searches: 99 });
     net.fetchChannelFeed.mockResolvedValue([]);
     net.getVideosByIds.mockResolvedValue([]);
+    net.getChannelVideos.mockImplementation(async () => { quota.trackQuota('search.list'); return { videos: [] }; });
     await runAll();
-    expect(net.getChannelVideos).not.toHaveBeenCalled();
+    expect(net.getChannelVideos.mock.calls.map(c => c[0])).toEqual(['UCa']);
+    expect(net.fetchChannelFeed.mock.calls.map(c => c[0])).toContain('UCs');
+    expect(channel('UCb').last_checked_at).toBeNull();                  // наступного дня — знову перша синхронізація
+    init.getDb().exec("DELETE FROM check_log WHERE channel_id IN (SELECT id FROM channels WHERE youtube_id IN ('UCa', 'UCb')); DELETE FROM channels WHERE youtube_id IN ('UCa', 'UCb')");
+  });
+
+  it('stops when the shared quota runs out mid-run', async () => {
+    q.addChannel({ youtube_id: 'UCz', name: 'Z' } as any);
+    init.getDb().exec("UPDATE channels SET last_checked_at = CURRENT_TIMESTAMP");
+    await spendQuota({ units: 9400 });
+    net.fetchChannelFeed.mockImplementation(async () => { await spendQuota({ units: 600 }); return []; });
+    net.getVideosByIds.mockResolvedValue([]);
+    await runAll();
+    expect(net.fetchChannelFeed).toHaveBeenCalledTimes(1);
+    init.getDb().exec("DELETE FROM check_log WHERE channel_id IN (SELECT id FROM channels WHERE youtube_id = 'UCz'); DELETE FROM channels WHERE youtube_id = 'UCz'");
   });
 });
 
@@ -219,7 +235,7 @@ describe('recheckShorts (videos archived before the three-minute rule)', () => {
   it('asks once per video, newest first, resumes after a failure and then never asks again', async () => {
     const { recheckShorts } = await import('../src/scheduler/recheck-shorts');
     const db = init.getDb();
-    db.exec("DELETE FROM quota_log; DELETE FROM quota_daily; DELETE FROM videos; DELETE FROM settings WHERE key = 'shorts_recheck_below'");
+    db.exec("DELETE FROM quota_log; DELETE FROM videos; DELETE FROM settings WHERE key = 'shorts_recheck_below'");
     const { id } = channel('UCs');
     const add = db.prepare("INSERT INTO videos (youtube_id, channel_id, title, published_at, duration_sec, type) VALUES (?, ?, 'T', '2026-01-01', ?, ?)");
     for (let i = 1; i <= 60; i++) add.run(`s${i}`, id, i === 60 ? 45 : 120, i === 60 ? 'short' : 'video');
@@ -250,10 +266,10 @@ describe('recheckShorts (videos archived before the three-minute rule)', () => {
     const db = init.getDb();
     db.exec("DELETE FROM settings WHERE key = 'shorts_recheck_below'");
     db.prepare("INSERT INTO videos (youtube_id, channel_id, title, published_at, duration_sec) VALUES ('q1', ?, 'T', '2026-01-01', 100)").run(channel('UCs').id);
-    quota.trackQuota('search.list', undefined, 100);
+    await spendQuota({ units: 10_000 });
     await recheckShorts();
     expect(net.getVideosByIds).not.toHaveBeenCalled();
     expect(db.prepare("SELECT 1 FROM settings WHERE key = 'shorts_recheck_below'").get()).toBeUndefined();
-    db.exec('DELETE FROM videos; DELETE FROM quota_log; DELETE FROM quota_daily');
+    db.exec('DELETE FROM videos; DELETE FROM quota_log');
   });
 });

@@ -241,8 +241,8 @@ describe('Sheets', () => {
     await sheets.exportStatsToSheet({ days: 7 });
     const rows = written().slice(1);
     expect(rows).toHaveLength(3);
-    expect(rows[0]).toEqual([expect.any(String), 102, '1%', '', 'search.list', 1, 100]);
-    expect(rows.map((r: any[]) => r[4])).toEqual(['search.list', 'videos.list', 'commentThreads.list']);
-    expect(rows[2].slice(0, 3)).toEqual(['', '', '']);
+    expect(rows[0]).toEqual([expect.any(String), 2, '0%', 1, '', 'commentThreads.list', 1, 1]);
+    expect(rows.map((r: any[]) => r[5])).toEqual(['commentThreads.list', 'search.list', 'videos.list']);
+    expect(rows[2].slice(0, 4)).toEqual(['', '', '', '']);
   });
 });

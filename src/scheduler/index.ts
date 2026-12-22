@@ -22,7 +22,7 @@ const log = createLogger('scheduler');
 
 const CHECK_INTERVAL = process.env.CHECK_INTERVAL || '0 */2 * * *';
 const AUTO_THUMBNAILS = process.env.AUTO_DOWNLOAD_THUMBNAILS !== 'false';
-// RSS-детекція: ~1 одиниця квоти на канал замість 100 (search.list)
+// RSS-детекція: ~1 одиниця квоти на канал замість search.list (їх 100 на день)
 const RSS_DETECTION = process.env.RSS_DETECTION !== 'false';
 
 /**
@@ -40,12 +40,12 @@ async function detectNewVideos(
 ): Promise<{ videos: VideoInfo[]; via: 'rss' | 'search' }> {
   if (usesRss(channel)) {
     // Фолбек лише на збій самого фіду: помилка videos.list (квота, API) — не привід
-    // витрачати 100 одиниць на search.list
+    // витрачати ще й search.list
     let entries: Awaited<ReturnType<typeof fetchChannelFeed>> | null = null;
     try {
       entries = await fetchChannelFeed(channel.youtube_id);
     } catch (e: any) {
-      // 404 — канал видалено чи заблоковано: search.list (100 од.) щоразу тут не допоможе
+      // 404 — канал видалено чи заблоковано: search.list щоразу тут не допоможе
       if (e?.response?.status === 404) {
         throw new Error('channel feed returned 404 — the channel may be deleted or terminated');
       }
@@ -57,7 +57,7 @@ async function detectNewVideos(
       return { videos: await getVideosByIds(newIds, channel.youtube_id, apiKey), via: 'rss' };
     }
   }
-  // Перша синхронізація — до INITIAL_FETCH_LIMIT відео; кожні 50 — ще один search.list (100 од.)
+  // Перша синхронізація — до INITIAL_FETCH_LIMIT відео; кожні 50 — ще один search.list (їх 100 на день)
   const limit = channel.last_checked_at ? 50 : envInt('INITIAL_FETCH_LIMIT', 50, { max: 500 });
   const videos: VideoInfo[] = [];
   let pageToken: string | undefined;
@@ -158,14 +158,20 @@ async function checkAllChannelsLocked(): Promise<void> {
   await recheckShorts();
 
   const channels = getChannels();
-  log.info({ totalChannels: channels.length, quotaRemaining: quota.remaining }, 'starting scheduled check');
+  log.info({
+    totalChannels: channels.length, quotaRemaining: quota.remaining, searchesRemaining: quota.search.remaining,
+  }, 'starting scheduled check');
 
   let totalNew = 0;
+  let noSearchLeft = 0;
   for (const [i, channel] of channels.entries()) {
-    if (!canAfford(usesRss(channel) ? 'videos.list' : 'search.list')) {
+    if (!canAfford('videos.list')) {
       log.warn({ newVideosSoFar: totalNew }, 'quota exhausted mid-run — stopping');
       break;
     }
+    // Пошук має окремий ліміт: без нього чекають лише нові канали, решта йде через RSS
+    if (!usesRss(channel) && !canAfford('search.list')) { noSearchLeft++; continue; }
+
     const count = await checkChannel(channel);
     totalNew += count;
 
@@ -173,6 +179,9 @@ async function checkAllChannelsLocked(): Promise<void> {
     if (i < channels.length - 1) await sleep(1000);
   }
 
+  if (noSearchLeft) {
+    log.warn({ channels: noSearchLeft, limit: quota.search.limit }, 'daily search.list limit reached — first sync postponed');
+  }
   log.info({ totalNew }, 'scheduled check complete');
 }
 
