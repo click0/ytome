@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-22
+
+Оновлення з 0.99: база оновиться сама під час старту (міграція 008), повернутися на 0.99 можна
+без втрати даних. Перед оновленням перегляньте `PROXY_MODE` у своєму `.env` — тепер він діє.
+
 ### Added
 - Фаззинг (fast-check): `tests/fuzz.test.ts` — усе, що розбирає чужі дані (RSS, субтитри, OPML,
   cookies, відповіді AI, посилання, дати), `tests/fuzz-tools.test.ts` — кожен MCP-інструмент на
@@ -26,7 +31,7 @@
 - `proxy_add` відхиляє схеми, яких ytome не підтримує (socks4, ftp), — раніше вони тихо ставали http;
   порт за замовчуванням — за протоколом (80, 443, 1080)
 - `INITIAL_FETCH_LIMIT` діє (раніше завжди 50): до 500 відео, кожні 50 — 100 од. квоти
-- `import_opml` повертає `success: false`, якщо жодного чи не всі канали додано
+- `import_opml` повертає `success: false`, якщо хоч один канал не вдалося додати
 - `.env.example`: прибрано `MCP_TRANSPORT` і `MCP_PORT`, які ні на що не впливали; описано
   `LOG_LEVEL`, `LOG_PRETTY`, `YOUTUBE_API_TIMEOUT`
 
@@ -294,7 +299,8 @@
 
 - Перший публічний реліз
 
-[Unreleased]: https://github.com/click0/ytome/compare/v0.99.2...HEAD
+[Unreleased]: https://github.com/click0/ytome/compare/v1.0...HEAD
+[1.0.0]: https://github.com/click0/ytome/compare/v0.99.2...v1.0
 [0.99.2]: https://github.com/click0/ytome/compare/v0.99.1...v0.99.2
 [0.99.1]: https://github.com/click0/ytome/compare/v0.99...v0.99.1
 [0.99.0]: https://github.com/click0/ytome/compare/v0.98...v0.99

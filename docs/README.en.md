@@ -454,4 +454,4 @@ npm run db:init     # Initialize database
 
 ---
 
-*ytome v0.99 · BSD 3-Clause License · Vladyslav V. Prodan · 2026*
+*ytome v1.0 · BSD 3-Clause License · Vladyslav V. Prodan · 2026*

@@ -1,6 +1,6 @@
 {
   "name": "ytome",
-  "version": "0.99.2",
+  "version": "1.0.0",
   "description": "Independent YouTube archive & MCP server for Claude",
   "engines": {
     "node": ">=20"
