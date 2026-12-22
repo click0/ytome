@@ -2,7 +2,7 @@
  * Запити до БД (queries, queries-v2, quota, queries-music) і offline-кеш
  * на справжній SQLite-схемі (init + міграції) у тимчасовому каталозі.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi, onTestFinished } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import { useTempStorage, initTestDb, cleanup, spendQuota } from './helpers/temp-db';
@@ -256,42 +256,56 @@ describe('cache resolver', () => {
 });
 
 describe('quota', () => {
-  it('search.list is counted apart from the shared units', () => {
-    expect(quota.getQuotaStatus()).toMatchObject({ used: 0, remaining: 10_000, percent: 0, warning: false, search: { used: 0, remaining: 100 } });
-    quota.trackQuota('search.list', 'UCaaa');
-    quota.trackQuota('captions.list');
+  it('sums units per day and per operation', () => {
+    expect(quota.getQuotaStatus()).toMatchObject({ used: 0, remaining: 10_000, percent: 0, warning: false });
+    quota.trackQuota('captions.list', 'v1');
     quota.trackQuota('videos.list');
-    expect(quota.getQuotaStatus()).toMatchObject({ used: 51, remaining: 9_949, percent: 1, search: { used: 1, remaining: 99, limit: 100 } });
+    quota.trackQuota('videos.list');
+    expect(quota.getQuotaStatus()).toMatchObject({ used: 52, remaining: 9_948, limit: 10_000, percent: 1 });
     expect(quota.getQuotaBreakdown()).toEqual([
       { operation: 'captions.list', calls: 1, total_units: 50 },
-      { operation: 'search.list', calls: 1, total_units: 1 },
-      { operation: 'videos.list', calls: 1, total_units: 1 },
+      { operation: 'videos.list', calls: 2, total_units: 2 },
     ]);
-    expect(quota.getQuotaHistory(7)).toEqual([{ date: quota.quotaDay(), total_used: 51, percent: 1, searches: 1 }]);
+    expect(quota.getQuotaHistory(7)).toEqual([{ date: quota.quotaDay(), total_used: 52, percent: 1 }]);
   });
 
-  it('searches logged by earlier versions as 100 units count as one call', () => {
+  it('searches logged by earlier versions (100 units each) do not count', () => {
     const add = db().prepare("INSERT INTO quota_log (date, operation, units) VALUES (?, 'search.list', 100)");
     for (let i = 0; i < 97; i++) add.run(quota.quotaDay());          // раніше це було 9 700 одиниць — «критично»
-    db().prepare('INSERT OR REPLACE INTO quota_daily (date, total_used) VALUES (?, 9751)').run(quota.quotaDay());
-    expect(quota.getQuotaStatus()).toMatchObject({ used: 51, critical: false, search: { used: 98, remaining: 2, critical: true } });
-    expect(quota.getQuotaBreakdown()[0]).toEqual({ operation: 'search.list', calls: 98, total_units: 98 });
+    expect(quota.getQuotaStatus()).toMatchObject({ used: 52, critical: false });
+    expect(quota.getQuotaHistory(7)[0].total_used).toBe(52);
+    expect(quota.getQuotaBreakdown().map(r => r.operation)).toEqual(['captions.list', 'videos.list']);
   });
 
-  it('each limit blocks only its own methods', async () => {
-    await spendQuota({ searches: 2 });
-    expect(quota.canAfford('search.list')).toBe(false);
-    expect(quota.canAfford('videos.list')).toBe(true);
-    expect(() => quota.assertQuota('search.list')).toThrow(/quota exceeded for today \(100\/100 search\.list calls used\)/);
-
-    db().exec('DELETE FROM quota_log');
-    await spendQuota({ units: 9951 });
-    expect(quota.getQuotaStatus()).toMatchObject({ warning: true, critical: true, remaining: 49 });
+  it('warning / critical thresholds; an operation is refused when it costs more than is left', async () => {
+    await spendQuota(8000);
+    expect(quota.getQuotaStatus()).toMatchObject({ warning: true, critical: false });
+    await spendQuota(1899);
+    expect(quota.getQuotaStatus()).toMatchObject({ critical: true, remaining: 49 });
     expect(quota.canAfford('captions.list')).toBe(false);            // коштує 50
     expect(() => quota.assertQuota('videos.list')).not.toThrow();
-    await spendQuota({ units: 49 });
-    expect(() => quota.assertQuota('videos.list')).toThrow(/10000\/10000 units used/);
-    expect(quota.canAfford('search.list')).toBe(true);
+    await spendQuota(49);
+    expect(() => quota.assertQuota('videos.list')).toThrow(/quota exceeded for today \(10000\/10000 units used\)/);
+  });
+});
+
+describe('lease', () => {
+  it('is held while the work renews it and expires when the work stops doing so', async () => {
+    const { withLease } = await import('../src/db/lease');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const pass = (sec: number) => vi.setSystemTime(Date.now() + sec * 1000);
+    const other = () => withLease('t', 10, async () => 'started');
+
+    await withLease('t', 10, async renew => {
+      pass(8); renew(); pass(8);
+      expect(await other()).toBeNull();
+      pass(3);
+      expect(await other()).toBe('started');
+      renew();                                   // оренду вже втрачено — чужої не чіпаємо
+      expect(await other()).toBe('started');
+    });
+    expect(await other()).toBe('started');
   });
 });
 

@@ -41,12 +41,12 @@ export function extractPlaylistId(input: string): string {
 export async function fetchPlaylistInfo(playlistId: string): Promise<MusicPlaylistInfo | null> {
   const yt = await getYoutube();
 
-  assertQuota('videos.list');
+  assertQuota('playlists.list');
   const res = await yt.playlists.list({
     part: ['snippet', 'contentDetails'],
     id: [playlistId],
   });
-  trackQuota('videos.list', playlistId);
+  trackQuota('playlists.list', playlistId);
 
   const pl = res.data.items?.[0];
   if (!pl) return null;
@@ -67,14 +67,14 @@ export async function fetchPlaylistTracks(playlistId: string): Promise<MusicTrac
   let pageToken: string | undefined;
 
   do {
-    assertQuota('videos.list');
+    assertQuota('playlistItems.list');
     const res = await yt.playlistItems.list({
       part: ['snippet', 'contentDetails'],
       playlistId,
       maxResults: 50,
       pageToken,
     });
-    trackQuota('videos.list', playlistId);
+    trackQuota('playlistItems.list', playlistId);
 
     for (const item of res.data.items || []) {
       const vid = item.contentDetails?.videoId;

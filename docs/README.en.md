@@ -63,7 +63,7 @@ Verify: `node -v` (should show v20+) and `npm -v` (should show v9+).
 ## 2. YouTube API Key
 
 The API key is used for fetching video metadata and comments.  
-**Free quota: 10,000 units/day** plus 100 `search.list` calls/day — sufficient for monitoring hundreds of channels.
+**Free quota: 10,000 units/day** — sufficient for monitoring hundreds of channels.
 
 ### 2.1 Create a Google Cloud Project
 
@@ -91,7 +91,7 @@ The API key is used for fetching video metadata and comments.
 
 | Operation | Cost |
 |-----------|------|
-| First sync of a channel (`search.list`) | separate limit: 100 calls/day, 1 call per 50 videos |
+| First sync of a channel | 1 unit + 2 per 50 videos |
 | New-video check per channel (RSS + `videos.list`) | ~1 unit |
 | Video details (batch) | 1 unit |
 | Comments (50 per request) | 1 unit |

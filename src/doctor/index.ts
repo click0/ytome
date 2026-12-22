@@ -134,11 +134,10 @@ const checkYoutubeApi: Check = async (network) => {
   }
 
   const q = getQuotaStatus();
-  const usage = `Квота сьогодні: ${q.used}/${q.limit} (${q.percent}%), пошук ${q.search.used}/${q.search.limit}`;
-  const reset = 'Скидається опівночі за тихоокеанським часом';
-  if (q.critical) out.push(check('quota', 'error', `${usage} — синхронізація зупиниться`, reset));
-  else if (!q.search.remaining) out.push(check('quota', 'warn', `${usage} — нові канали чекатимуть на першу синхронізацію`, reset));
-  else out.push(check('quota', q.warning || q.search.warning ? 'warn' : 'ok', usage));
+  const usage = `Квота сьогодні: ${q.used}/${q.limit} (${q.percent}%)`;
+  out.push(q.critical
+    ? check('quota', 'error', `${usage} — синхронізація зупиниться`, 'Скидається опівночі за тихоокеанським часом')
+    : check('quota', q.warning ? 'warn' : 'ok', usage));
   return out;
 };
 

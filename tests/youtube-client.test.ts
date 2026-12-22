@@ -11,7 +11,6 @@ import { useTempStorage, initTestDb, cleanup, spendQuota } from './helpers/temp-
 const yt = vi.hoisted(() => {
   const client = {
     channels: { list: vi.fn() },
-    search: { list: vi.fn() },
     videos: { list: vi.fn() },
     commentThreads: { list: vi.fn() },
     playlists: { list: vi.fn() },
@@ -150,30 +149,73 @@ describe('getChannelInfo', () => {
   });
 });
 
-describe('getChannelVideos / getVideosByIds', () => {
-  it('search.list → videos.list, maps details and tracks quota', async () => {
-    yt.client.search.list.mockResolvedValue({ data: {
-      items: [{ id: { videoId: 'v1' } }, { id: {} }, { id: { videoId: 'v2' } }], nextPageToken: 'NEXT',
-    } });
+describe('getChannelUploads / getVideosByIds', () => {
+  const uploadsOf = (id?: string) => yt.client.channels.list.mockResolvedValueOnce({
+    data: { items: [{ id: 'UCxyz', contentDetails: { relatedPlaylists: { uploads: id } } }] },
+  });
+  const item = (videoId?: string, videoPublishedAt?: string) => ({ contentDetails: { videoId, videoPublishedAt } });
+  const pages = () => yt.client.playlistItems.list.mock.calls.map(([p]) => [p.playlistId, p.maxResults, p.pageToken]);
+
+  it('reads the uploads playlist page by page, one unit per page', async () => {
+    uploadsOf('UUxyz');
+    yt.client.playlistItems.list
+      .mockResolvedValueOnce({ data: { items: [item('v1', '2026-10-02T00:00:00Z'), item(undefined), item('hidden')], nextPageToken: 'A' } })
+      .mockResolvedValueOnce({ data: { items: [item('v1', '2026-10-02T00:00:00Z'), item('v2', '2026-10-01T00:00:00Z')], nextPageToken: 'B' } })
+      .mockResolvedValueOnce({ data: { items: [item('v3', '2026-09-01T00:00:00Z')], nextPageToken: 'C' } });
+
+    expect(await api.getChannelUploads('UCxyz', 120)).toEqual([
+      { video_id: 'v1', published_at: '2026-10-02T00:00:00Z' }, { video_id: 'hidden' },
+      { video_id: 'v2', published_at: '2026-10-01T00:00:00Z' }, { video_id: 'v3', published_at: '2026-09-01T00:00:00Z' },
+    ]);
+    expect(yt.client.channels.list.mock.calls[0][0]).toEqual({ part: ['contentDetails'], id: ['UCxyz'] });
+    expect(pages()).toEqual([['UUxyz', 50, undefined], ['UUxyz', 50, 'A'], ['UUxyz', 20, 'B']]);
+    expect(used()).toEqual({ 'channels.list': 1, 'playlistItems.list': 3 });
+
+    // сторінок більше немає — далі не питаємо
+    yt.client.playlistItems.list.mockReset().mockResolvedValueOnce({ data: { items: [item('v1')] } });
+    uploadsOf('UUxyz');
+    expect(await api.getChannelUploads('UCxyz', 500, 'PROFILE_KEY')).toHaveLength(1);
+    expect(pages()).toHaveLength(1);
+    expect(yt.youtube.mock.calls.at(-1)![0]).toMatchObject({ auth: 'PROFILE_KEY' });
+  });
+
+  it('a channel without videos is empty; a deleted channel and API failures are errors', async () => {
+    uploadsOf('UUxyz');
+    yt.client.playlistItems.list.mockRejectedValueOnce(Object.assign(new Error('playlistNotFound'), { response: { status: 404 } }));
+    expect(await api.getChannelUploads('UCxyz', 50)).toEqual([]);
+    uploadsOf(undefined);
+    expect(await api.getChannelUploads('UCxyz', 50)).toEqual([]);
+    expect(yt.client.playlistItems.list).toHaveBeenCalledTimes(1);
+
+    uploadsOf('UUxyz');
+    yt.client.playlistItems.list.mockRejectedValueOnce(Object.assign(new Error('forbidden'), { response: { status: 403 } }));
+    await expect(api.getChannelUploads('UCxyz', 50)).rejects.toThrow('forbidden');
+    yt.client.channels.list.mockResolvedValueOnce({ data: { items: [] } });
+    await expect(api.getChannelUploads('UCgone', 50)).rejects.toThrow(/channel not found/);
+  });
+
+  it('running out of quota halfway is an error, not a shorter list', async () => {
+    uploadsOf('UUxyz');
+    await spendQuota(9998);
+    yt.client.playlistItems.list.mockResolvedValue({ data: { items: [item('v1')], nextPageToken: 'A' } });
+    await expect(api.getChannelUploads('UCxyz', 100)).rejects.toThrow(/quota exceeded.*10000\/10000/);
+    expect(yt.client.playlistItems.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('getVideosByIds maps details in the order asked for', async () => {
     yt.client.videos.list.mockResolvedValue({ data: { items: [
       apiVideo('v2', { contentDetails: { duration: 'PT45S' }, snippet: { liveBroadcastContent: 'upcoming' } }),
       apiVideo('v1'),
     ] } });
-
-    const r = await api.getChannelVideos('UCxyz', { publishedAfter: '2026-01-01T00:00:00Z', maxResults: 500 });
-    expect(r.nextPageToken).toBe('NEXT');
-    expect(yt.client.search.list.mock.calls[0][0]).toMatchObject({
-      channelId: 'UCxyz', maxResults: 50, order: 'date', publishedAfter: '2026-01-01T00:00:00Z',
-    });
-    // порядок як у пошуку, не як у videos.list
-    expect(r.videos.map(v => v.youtube_id)).toEqual(['v1', 'v2']);
-    expect(r.videos[0]).toEqual({
+    const videos = await api.getVideosByIds(['v1', 'v2'], 'UCxyz');
+    expect(videos.map(v => v.youtube_id)).toEqual(['v1', 'v2']);
+    expect(videos[0]).toEqual({
       youtube_id: 'v1', channel_youtube_id: 'UCxyz', title: 'T v1', description: 'd',
       published_at: '2026-10-01T00:00:00Z', duration_sec: 3723, type: 'video', view_count: 10, like_count: 2,
       thumbnail_url: 'https://i/v1.jpg', tags: ['x'], language: 'uk', live_status: 'none',
     });
-    expect(r.videos[1]).toMatchObject({ duration_sec: 45, type: 'short', live_status: 'upcoming' });
-    expect(used()).toEqual({ 'search.list': 1, 'videos.list': 1 });
+    expect(videos[1]).toMatchObject({ duration_sec: 45, type: 'short', live_status: 'upcoming' });
+    expect(used()).toEqual({ 'videos.list': 1 });
   });
 
   it('batches by 50 ids, drops videos the API did not return', async () => {
@@ -187,14 +229,6 @@ describe('getChannelVideos / getVideosByIds', () => {
     expect(vids[0]).toMatchObject({ duration_sec: undefined, type: 'video' });
     expect(used()).toEqual({ 'videos.list': 3 });
     expect(await api.getVideosByIds([], 'UCxyz')).toEqual([]);
-  });
-
-  it('refuses search.list after 100 calls a day; other methods have their own limit', async () => {
-    await spendQuota({ searches: 100 });
-    await expect(api.getChannelVideos('UCxyz')).rejects.toThrow(/quota exceeded.*100\/100 search\.list calls/);
-    expect(yt.client.search.list).not.toHaveBeenCalled();
-    yt.client.videos.list.mockResolvedValueOnce({ data: { items: [apiVideo('v1')] } });
-    expect(await api.getVideosByIds(['v1'], 'UCxyz')).toHaveLength(1);
   });
 });
 
@@ -310,7 +344,7 @@ describe('YouTube Music', () => {
       { video_youtube_id: 't1', position: 0, title: 'Song', artist: 'Artist', thumbnail_url: undefined, duration_sec: 210 },
       { video_youtube_id: 't3', position: 3, title: 'Other', artist: 'Band', thumbnail_url: undefined },
     ]);
-    expect(used()).toEqual({ 'videos.list': 3 });
+    expect(used()).toEqual({ 'playlistItems.list': 2, 'videos.list': 1 });
   });
 });
 

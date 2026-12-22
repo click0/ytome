@@ -21,14 +21,14 @@ const answer = async () => {
 vi.mock('axios', () => ({ default: { get: answer, post: answer, request: answer } }));
 vi.mock('googleapis', () => {
   // Google завжди віддає об'єкт, а в кожного елемента є id; решти полів може не бути
-  const list = (id: unknown) => ({ list: async () => {
+  const list = (id: string, base: object = {}) => ({ list: async () => {
     const { data } = await answer();
     const items = (data as any)?.items;
-    return { data: Array.isArray(items) ? { ...(data as any), items: items.map(i => ({ id, ...i })) } : {} };
+    return { data: Array.isArray(items) ? { ...(data as any), items: items.map(i => ({ id, ...base, ...i })) } : {} };
   } });
   const client = {
-    channels: list('UC_x5XG1OV2P6uZZ5FSM9Ttw'), videos: list('bbbbbbbbbbb'), search: list({ videoId: 'bbbbbbbbbbb' }),
-    commentThreads: list('c1'), comments: list('c2'), playlists: list('PL123'), playlistItems: list('pi1'),
+    channels: list('UC_x5XG1OV2P6uZZ5FSM9Ttw', { contentDetails: { relatedPlaylists: { uploads: 'UU1' } } }), videos: list('bbbbbbbbbbb'),
+    commentThreads: list('c1'), comments: list('c2'), playlists: list('PL123'), playlistItems: list('pi1', { contentDetails: { videoId: 'bbbbbbbbbbb' } }),
   };
   return { google: { youtube: () => client, auth: { GoogleAuth: class {} }, drive: () => ({}), sheets: () => ({}) } };
 });
