@@ -85,8 +85,9 @@ The stdio entry point (`src/mcp/index.ts`) is covered by `npm run smoke`, not co
 
 ## CI/CD
 
-- `.github/workflows/ci.yml` — type check + version check → tests (Node 20/22/24, Windows, macOS; coverage on Linux/Node 22) → build, package, smoke test of the release archive
+- `.github/workflows/ci.yml` — type check + version check → tests (Node 20/22/24, Windows; coverage on Linux/Node 22) → build, package, smoke test of the release archive
 - `.github/workflows/freebsd.yml` — FreeBSD 14/15 VM (better-sqlite3 built from source): main, PRs, weekly
+- `.github/workflows/macos.yml` — the test suite on macOS: main, PRs, weekly. Kept out of ci.yml because GitHub is often short of macOS runners: a job cancelled with 0 steps got no runner, rerun it; a job with steps is a real failure
 - `.github/workflows/release.yml` — on `v*` tag, web-UI release or `workflow_call` from auto-release: gates, `ytome-X.Y.Z.{tar.gz,zip}`, SHA256SUMS, provenance attestation, notes from `CHANGELOG.md` (hand-written descriptions are kept). Manual run = dry-run
 - `.github/workflows/auto-release.yml` — on every push to main: if `scripts/release-tag.mjs` finds no tag for the package.json version (`vX.Y` for X.Y.0, else `vX.Y.Z`), calls release.yml with that tag; the tag is created when the release is published
 - `scripts/` — `check-version.mjs`, `release-notes.mjs`, `release-tag.mjs`, `package.sh`, `smoke.mjs` (shared by CI and release)
