@@ -1,0 +1,46 @@
+name: macOS
+
+# Ті самі тести, що й у ci.yml, але окремо: машин macOS у GitHub буває мало. Якщо
+# за 15 хвилин машину не виділено («not acquired by Runner»), job скасовується без
+# жодного кроку, а в ci.yml це робило червоним увесь CI. Такий запуск — не помилка
+# в коді, його досить перезапустити.
+#
+# Запуск:
+#   * push у main і PR → main;
+#   * щотижня (ловить поломки від оновлень образу macOS);
+#   * вручну.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '23 5 * * 1'   # понеділок 05:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (macOS, Node 22)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm test

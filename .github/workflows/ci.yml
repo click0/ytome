@@ -2,7 +2,8 @@ name: CI
 
 # Швидкий цикл на кожен push і PR: типи й версії → тести на матриці
 # Node/ОС → збірка, пакування і smoke-тест обох транспортів MCP.
-# FreeBSD — окремо (freebsd.yml): він повільніший, тому ганяється рідше.
+# Окремо й рідше: FreeBSD (freebsd.yml) — повільніший, macOS (macos.yml) — буває
+# довга черга на машини.
 
 on:
   push:
@@ -51,10 +52,8 @@ jobs:
         os: [ubuntu-latest]
         node: ['20', '22', '24']
         include:
-          # README обіцяє Windows і macOS — тести мають проходити й там
+          # README обіцяє Windows — тести мають проходити й там (macOS — у macos.yml)
           - os: windows-latest
-            node: '22'
-          - os: macos-latest
             node: '22'
     steps:
       - uses: actions/checkout@v7
