@@ -26,9 +26,9 @@
     "doctor": "node dist/doctor/index.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.23.0",
+    "@anthropic-ai/sdk": "^1.25.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "axios": "^1.22.0",
+    "axios": "^1.23.0",
     "better-sqlite3": "^12.11.1",
     "cors": "^2.8.5",
     "dotenv": "^18.0.10",
